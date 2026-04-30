@@ -3,6 +3,8 @@ import argparse
 import io
 import threading
 import concurrent.futures
+import time
+import uuid
 import cv2
 import numpy as np
 from flask import Flask, request, jsonify
@@ -58,19 +60,13 @@ def _resultado_imagen(img, nombre_base, pagina=None):
     }
 
 
-def _procesar_archivo(archivo):
-    """Procesa un FileStorage (imagen o PDF) y devuelve una lista de resultados."""
-    nombre = archivo.filename or "sin_nombre"
+def _procesar_archivo(nombre, datos):
+    """Procesa los bytes de un archivo (imagen o PDF) y devuelve lista de resultados."""
     ext = Path(nombre).suffix.lower()
 
     if ext not in EXTENSIONES_PERMITIDAS | EXTENSIONES_PDF:
         return [{"archivo": nombre, "ok": False,
                  "error": f"Tipo de archivo no soportado: '{ext}'"}]
-
-    try:
-        datos = archivo.read()
-    except Exception as e:
-        return [{"archivo": nombre, "ok": False, "error": f"No se pudo leer el archivo: {e}"}]
 
     if not datos:
         return [{"archivo": nombre, "ok": False, "error": "Archivo vacío"}]
@@ -115,47 +111,170 @@ def _procesar_archivo(archivo):
     return [_resultado_imagen(img, nombre)]
 
 
-@app.post("/procesar")
-def procesar():
+def _leer_archivos_request():
+    """Lee los archivos del request actual y devuelve lista de (nombre, bytes)."""
     archivos = request.files.getlist("imagenes[]")
     if not archivos:
         archivo_unico = request.files.get("imagen")
         if archivo_unico:
             archivos = [archivo_unico]
 
-    if not archivos:
+    pares = []
+    for a in archivos:
+        nombre = a.filename or "sin_nombre"
+        try:
+            datos = a.read()
+        except Exception as e:
+            datos = None
+            pares.append((nombre, None, f"No se pudo leer el archivo: {e}"))
+            continue
+        pares.append((nombre, datos, None))
+    return pares
+
+
+def _ejecutar_lote(pares):
+    """Procesa una lista de (nombre, datos, err_lectura) y arma la respuesta final."""
+    resultados = []
+    pendientes = []
+
+    for nombre, datos, err in pares:
+        if err is not None:
+            resultados.append({"archivo": nombre, "ok": False, "error": err})
+        else:
+            pendientes.append((nombre, datos))
+
+    if pendientes:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
+            futuros = [(n, ex.submit(_procesar_archivo, n, d)) for n, d in pendientes]
+            for nombre, fut in futuros:
+                try:
+                    resultados.extend(fut.result())
+                except Exception as e:
+                    resultados.append({
+                        "archivo": nombre,
+                        "ok": False,
+                        "error": f"Error inesperado: {e}"
+                    })
+
+    total_ok = sum(1 for r in resultados if r.get("ok"))
+    total_err = len(resultados) - total_ok
+    return {
+        "ok": total_ok > 0,
+        "total_imagenes": len(resultados),
+        "total_ok": total_ok,
+        "total_error": total_err,
+        "resultados": resultados,
+    }
+
+
+@app.post("/procesar")
+def procesar():
+    pares = _leer_archivos_request()
+    if not pares:
         return jsonify({
             "ok": False,
             "error": "Falta el campo 'imagenes[]' (o 'imagen') en el formulario"
         }), 400
 
-    # Procesar cada archivo en paralelo (imagen o PDF)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
-        futuros = [(a, ex.submit(_procesar_archivo, a)) for a in archivos]
+    return jsonify(_ejecutar_lote(pares)), 200
 
-    resultados = []
-    for archivo, fut in futuros:
-        try:
-            resultados.extend(fut.result())
-        except Exception as e:
-            resultados.append({
-                "archivo": archivo.filename or "sin_nombre",
-                "ok": False,
-                "error": f"Error inesperado: {e}"
+
+_jobs = {}           
+_jobs_lock = threading.Lock()
+JOB_TTL_SEG = 60 * 60  # los jobs terminados expiran tras 1 hora
+
+
+def _purgar_jobs():
+    """Elimina jobs terminados que ya pasaron el TTL."""
+    ahora = time.time()
+    with _jobs_lock:
+        muertos = [jid for jid, j in _jobs.items()
+                   if j.get("estado") in ("listo", "error")
+                   and ahora - j.get("fin", ahora) > JOB_TTL_SEG]
+        for jid in muertos:
+            _jobs.pop(jid, None)
+
+
+def _correr_job(job_id, pares):
+    try:
+        respuesta = _ejecutar_lote(pares)
+        with _jobs_lock:
+            _jobs[job_id].update({
+                "estado": "listo",
+                "fin": time.time(),
+                "respuesta": respuesta,
+            })
+    except Exception as e:
+        with _jobs_lock:
+            _jobs[job_id].update({
+                "estado": "error",
+                "fin": time.time(),
+                "error": f"Error inesperado: {e}",
             })
 
-    # Resumen de éxito / fallo
-    total_ok = sum(1 for r in resultados if r.get("ok"))
-    total_err = len(resultados) - total_ok
-    hay_exito = total_ok > 0
+
+@app.post("/procesar_async")
+def procesar_async():
+    pares = _leer_archivos_request()
+    if not pares:
+        return jsonify({
+            "ok": False,
+            "error": "Falta el campo 'imagenes[]' (o 'imagen') en el formulario"
+        }), 400
+
+    _purgar_jobs()
+    job_id = uuid.uuid4().hex
+    total_archivos = len(pares)
+
+    with _jobs_lock:
+        _jobs[job_id] = {
+            "estado": "procesando",
+            "inicio": time.time(),
+            "total_archivos": total_archivos,
+        }
+
+    hilo = threading.Thread(target=_correr_job, args=(job_id, pares), daemon=True)
+    hilo.start()
 
     return jsonify({
-        "ok": hay_exito,
-        "total_imagenes": len(resultados),
-        "total_ok": total_ok,
-        "total_error": total_err,
-        "resultados": resultados
-    }), 200
+        "ok": True,
+        "job_id": job_id,
+        "estado": "procesando",
+        "total_archivos": total_archivos,
+    }), 202
+
+
+@app.get("/resultado/<job_id>")
+def resultado(job_id):
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if job is None:
+            return jsonify({"ok": False, "error": "job_id no encontrado"}), 404
+        # Copia superficial para responder fuera del lock
+        snapshot = dict(job)
+
+    estado = snapshot.get("estado")
+    if estado == "procesando":
+        return jsonify({
+            "ok": True,
+            "job_id": job_id,
+            "estado": "procesando",
+            "total_archivos": snapshot.get("total_archivos"),
+        }), 200
+
+    if estado == "error":
+        return jsonify({
+            "ok": False,
+            "job_id": job_id,
+            "estado": "error",
+            "error": snapshot.get("error"),
+        }), 200
+
+    # estado == "listo"
+    respuesta = dict(snapshot.get("respuesta") or {})
+    respuesta["job_id"] = job_id
+    respuesta["estado"] = "listo"
+    return jsonify(respuesta), 200
 
 
 @app.get("/ping")
