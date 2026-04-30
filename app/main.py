@@ -206,7 +206,7 @@ def _detectar_codigo_grid(img_color, hint_xs=None, hint_ys=None):
                 clusters.append([v])
         return sorted(round(sum(c) / len(c)) for c in clusters)
 
-    # 1) Tomar solo columnas X que tengan >=7 circulos (descarta texto/ruido).
+    #  Tomar solo columnas X que tengan >=7 circulos (descarta texto/ruido).
     xs_all = _agr([b[0] for b in todos], 8)
     xs_dens = []  # [(cx, n_filas, [ys])]
     for cx in xs_all:
@@ -217,7 +217,7 @@ def _detectar_codigo_grid(img_color, hint_xs=None, hint_ys=None):
     if len(xs_dens) < 8:
         return None
 
-    # 2) Eliminar columnas duplicadas cercanas (<20 px), conservar la mas densa.
+    # Eliminar columnas duplicadas cercanas (<20 px), conservar la mas densa.
     xs_dens.sort(key=lambda t: t[0])
     filt = []
     for t in xs_dens:
@@ -230,7 +230,7 @@ def _detectar_codigo_grid(img_color, hint_xs=None, hint_ys=None):
     if len(filt) < 8:
         return None
 
-    # 3) Buscar 8 columnas consecutivas con espaciado uniforme.
+    #  Buscar 8 columnas consecutivas con espaciado uniforme.
     mejor = None
     for i in range(len(filt) - 7):
         g = filt[i:i + 8]
@@ -315,7 +315,7 @@ def process(img, plantilla_info):
         return {}, None
     secs_r, ys_r, avg_r = cal
 
-    # Alinear plantilla -> espacio de la respuesta usando 3 puntos del grid.
+    # Alinear plantilla 
     pts_p = _puntos_referencia(secs_p, ys_p)
     pts_r = _puntos_referencia(secs_r, ys_r)
     M = cv2.getAffineTransform(pts_p, pts_r)
@@ -330,7 +330,7 @@ def process(img, plantilla_info):
         borderMode=cv2.BORDER_REPLICATE
     )
 
-    # Diff: pixeles mas oscuros en la respuesta que en la plantilla = marcas.
+   
     diff = cv2.subtract(plantilla_alineada, gray)
     _, marcas = cv2.threshold(diff, 40, 255, cv2.THRESH_BINARY)
 
@@ -358,7 +358,7 @@ def process(img, plantilla_info):
             else:
                 answers[q] = None
 
-    # Leer CODIGO: predecir zona usando M y refinar con deteccion directa.
+    # Leer CODIGO
     hint_ys = [_aplicar_M(CODIGO_XS_PLANTILLA[0], y)[1] for y in CODIGO_YS_PLANTILLA]
     cod_cal = _detectar_codigo_grid(img, hint_ys=hint_ys)
     if cod_cal is not None:

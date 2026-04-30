@@ -8,7 +8,7 @@ import numpy as np
 from flask import Flask, request, jsonify
 from pathlib import Path
 
-# Agregar el directorio app al path para importar 
+ 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import main as omr
 import pdf_utils

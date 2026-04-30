@@ -1,8 +1,7 @@
 import numpy as np
 import cv2
 
-# Debe coincidir con ANCHO_OBJ de main.py para evitar doble redimensionado
-# (que es lo que estaba causando inconsistencias entre páginas).
+
 ANCHO_OBJ = 1584
 
 
@@ -19,10 +18,6 @@ def pdf_a_imagenes(datos: bytes, escala=None) -> list:
         for pagina in doc:
             if escala is None:
                 ancho_pts = pagina.rect.width or 612.0
-                # Renderizar a 3x el tamaño objetivo y luego reducir con
-                # LANCZOS. Imita la salida de conversores online (pdf24)
-                # que producen imágenes con antialiasing natural similar
-                # al de un escaneo.
                 esc = (ANCHO_OBJ * 3) / ancho_pts
             else:
                 esc = escala
