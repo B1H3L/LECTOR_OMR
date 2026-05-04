@@ -3,7 +3,7 @@
 API REST para lectura automática de hojas de respuestas OMR (Optical Mark Recognition).  
 Detecta las respuestas marcadas y el código del alumno a partir de una foto o PDF escaneado.
 
-📄 **Documentación completa:** [shiny-tartufo-ad5f07.netlify.app](https://shiny-tartufo-ad5f07.netlify.app)
+📄 **Documentación completa:** [shiny-tartufo-ad5f07.netlify.app](https://lector-omr.netlify.app/)
 
 ---
 
