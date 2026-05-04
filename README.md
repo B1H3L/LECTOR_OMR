@@ -13,6 +13,7 @@ Detecta las respuestas marcadas y el código del alumno a partir de una foto de 
   - `numpy`
   - `flask`
   - `gunicorn` (solo en producción Linux)
+  - `pymupdf`
 
 ---
 
