@@ -174,13 +174,13 @@ pip install -r requirements.txt
 === "Producción (Linux con systemd)"
 
     ```bash
-    sudo systemctl restart omr-api
+    sudo systemctl restart lector-omr
     ```
 
     Verifica que quedó corriendo:
 
     ```bash
-    sudo systemctl status omr-api
+    sudo systemctl status lector-omr
     ```
 
 === "Producción (Linux sin systemd)"
