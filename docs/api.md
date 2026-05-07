@@ -67,14 +67,14 @@ Procesa uno o más archivos (imágenes o PDFs) de forma **síncrona** y devuelve
 | `total_preguntas` | int | Total de preguntas en el formulario |
 | `marcadas` | int | Preguntas con respuesta marcada |
 | `en_blanco` | int | Preguntas sin respuesta |
-| `respuestas` | object | Mapa `"N" → "opción"` o `null` |
+| `respuestas` | object | Mapa `"N" → "opción"` o `null` si en blanco |
 | `error` | string | Mensaje de error (solo si `ok: false`) |
 
 ---
 
-## POST `/procesar/async`
+## POST `/procesar_async`
 
-Encola el procesamiento en segundo plano y devuelve un `job_id` para consultar después.
+Encola el procesamiento en segundo plano y devuelve un `job_id` para consultar el progreso después.
 
 ### Request
 
@@ -84,47 +84,58 @@ Idéntico a `POST /procesar`.
 
 ```json
 {
-  "job_id": "a3f9c1b2-4e8d-4f1a-b3c2-1234567890ab",
-  "estado": "pendiente"
+  "ok": true,
+  "job_id": "a3f9c1b2d4e8f1a0b3c21234567890ab",
+  "estado": "procesando",
+  "total_archivos": 3
 }
 ```
 
 ---
 
-## GET `/procesar/async/{job_id}`
+## GET `/resultado/{job_id}`
 
-Consulta el estado de un trabajo asíncrono.
+Consulta el estado y progreso de un trabajo asíncrono.
 
 ### Parámetros de ruta
 
 | Parámetro | Descripción |
 |---|---|
-| `job_id` | ID devuelto por `POST /procesar/async` |
+| `job_id` | ID devuelto por `POST /procesar_async` |
 
 ### Responses
 
-=== "Pendiente / Procesando"
+=== "Procesando"
 
     ```json
     {
-      "job_id": "a3f9c1b2-...",
-      "estado": "procesando"
+      "ok": true,
+      "job_id": "a3f9c1b2...",
+      "estado": "procesando",
+      "total_archivos": 3,
+      "fase": "lectura",
+      "pagina_actual": 4,
+      "total_paginas": 10
     }
     ```
+
+    | Campo | Descripción |
+    |---|---|
+    | `fase` | `"conversion"` (renderizando PDF) o `"lectura"` (pasando por OMR) |
+    | `pagina_actual` | Páginas completadas hasta ahora |
+    | `total_paginas` | Total de páginas del archivo en proceso (`null` durante la conversión) |
 
 === "Listo"
 
     ```json
     {
-      "job_id": "a3f9c1b2-...",
+      "ok": true,
+      "job_id": "a3f9c1b2...",
       "estado": "listo",
-      "resultado": {
-        "ok": true,
-        "total_imagenes": 5,
-        "total_ok": 5,
-        "total_error": 0,
-        "resultados": [ "..." ]
-      }
+      "total_imagenes": 10,
+      "total_ok": 9,
+      "total_error": 1,
+      "resultados": [ "..." ]
     }
     ```
 
@@ -132,7 +143,8 @@ Consulta el estado de un trabajo asíncrono.
 
     ```json
     {
-      "job_id": "a3f9c1b2-...",
+      "ok": false,
+      "job_id": "a3f9c1b2...",
       "estado": "error",
       "error": "Descripción del error"
     }
@@ -143,7 +155,7 @@ Consulta el estado de un trabajo asíncrono.
     ```json
     {
       "ok": false,
-      "error": "Job no encontrado"
+      "error": "job_id no encontrado"
     }
     ```
 
@@ -152,12 +164,38 @@ Consulta el estado de un trabajo asíncrono.
 
 ---
 
+## GET `/ping`
+
+Verifica que el servidor esté activo.
+
+### Response `200 OK`
+
+```json
+{ "ok": true, "mensaje": "OMR API activa" }
+```
+
+---
+
+## Errores de imagen
+
+Cuando una imagen no puede procesarse, su entrada en `resultados` tendrá `ok: false` con un mensaje descriptivo:
+
+| Error | Causa |
+|---|---|
+| `"No se detecto un formulario valido"` | La imagen no contiene una hoja OMR reconocible |
+| `"ALINEACION ERRONEA — suba la imagen correctamente (rotada N°)"` | El formulario está girado; súbelo en la orientación correcta |
+| `"No se pudo decodificar la imagen"` | El archivo está corrupto o no es una imagen válida |
+| `"Archivo demasiado grande (max 20 MB)"` | El archivo supera el límite de 20 MB |
+| `"El PDF no contiene páginas"` | El PDF está vacío o dañado |
+
+---
+
 ## Códigos de estado HTTP
 
 | Código | Significado |
 |---|---|
-| `200` | Procesamiento completado exitosamente |
-| `202` | Job asíncrono encolado |
+| `200` | Procesamiento completado o estado del job devuelto |
+| `202` | Job asíncrono encolado correctamente |
 | `400` | Petición inválida (falta archivo, tipo no soportado, etc.) |
 | `404` | Job no encontrado |
-| `500` | Error interno del servidor |
+| `500` | Error interno del servidor (ver logs para detalles) |

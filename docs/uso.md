@@ -74,31 +74,53 @@ Para lotes grandes, usa el modo asíncrono para no bloquear al cliente.
 ### 1. Enviar el trabajo
 
 ```bash
-curl -X POST http://localhost:5000/procesar/async \
+curl -X POST http://localhost:5000/procesar_async \
   -F "imagenes[]=@lote_grande.pdf"
 ```
 
-```json title="Respuesta"
+```json title="Respuesta 202"
 {
-  "job_id": "a3f9c1b2-...",
-  "estado": "pendiente"
+  "ok": true,
+  "job_id": "a3f9c1b2d4e8f1a0b3c21234567890ab",
+  "estado": "procesando",
+  "total_archivos": 1
 }
 ```
 
-### 2. Consultar el estado
+### 2. Consultar el estado y progreso
 
 ```bash
-curl http://localhost:5000/procesar/async/a3f9c1b2-...
+curl http://localhost:5000/resultado/a3f9c1b2d4e8f1a0b3c21234567890ab
 ```
 
 ```json title="Mientras procesa"
-{ "estado": "procesando" }
+{
+  "ok": true,
+  "job_id": "a3f9c1b2...",
+  "estado": "procesando",
+  "total_archivos": 1,
+  "fase": "lectura",
+  "pagina_actual": 4,
+  "total_paginas": 10
+}
 ```
+
+El campo `fase` indica en qué etapa está:
+
+| Valor | Significado |
+|---|---|
+| `"conversion"` | Convirtiendo el PDF a imágenes |
+| `"lectura"` | Procesando páginas con OMR |
 
 ```json title="Cuando termina"
 {
+  "ok": true,
+  "job_id": "a3f9c1b2...",
   "estado": "listo",
-  "resultado": { ... }
+  "total_imagenes": 10,
+  "total_ok": 10,
+  "total_error": 0,
+  "resultados": [ "..." ]
 }
 ```
 

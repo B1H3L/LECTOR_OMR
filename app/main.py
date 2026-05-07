@@ -7,6 +7,13 @@ BASE_DIR  = Path(__file__).resolve().parent.parent
 IMG_DIR   = BASE_DIR / "img"
 PLANTILLA = IMG_DIR / "base.png"
 
+class OrientacionErronea(Exception):
+    """La imagen parece estar rotada respecto a la orientacion esperada."""
+    def __init__(self, angulo):
+        self.angulo = angulo
+        super().__init__(f"Imagen rotada {angulo}\u00b0")
+
+
 ANCHO_OBJ      = 1584     # ancho al que se normalizan todas las imagenes
 N_FILAS        = 30
 OPTIONS        = "12345"
@@ -296,6 +303,29 @@ def _detectar_codigo_grid(img_color, hint_xs=None, hint_ys=None):
     return cod_xs, ys_grid, avg_r
 
 
+# ---------- verificacion de orientacion ----------
+
+def _verificar_orientacion(img_gray, plantilla_gray):
+    """
+    Los formularios deben llegar en landscape (ancho > alto), igual que la plantilla.
+    Si la imagen llega en portrait (alto > ancho) esta girada 90 o 270 grados.
+    Devuelve 90, 270 o 0 (correcto).
+    """
+    h_img, w_img = img_gray.shape[:2]
+    if w_img >= h_img:
+        return 0  # landscape o cuadrada: correcto
+
+    # Portrait → esta girada. Determinar 90 o 270 por correlacion con miniatura
+    h_plt, w_plt = plantilla_gray.shape[:2]
+    W, H = max(w_plt, h_plt), min(w_plt, h_plt)  # miniatura landscape
+    tmpl = cv2.resize(plantilla_gray, (W, H)).astype(np.float32)
+    r90  = cv2.resize(cv2.rotate(img_gray, cv2.ROTATE_90_CLOCKWISE),        (W, H)).astype(np.float32)
+    r270 = cv2.resize(cv2.rotate(img_gray, cv2.ROTATE_90_COUNTERCLOCKWISE), (W, H)).astype(np.float32)
+    s90  = float(cv2.matchTemplate(r90,  tmpl, cv2.TM_CCOEFF_NORMED)[0, 0])
+    s270 = float(cv2.matchTemplate(r270, tmpl, cv2.TM_CCOEFF_NORMED)[0, 0])
+    return 90 if s90 >= s270 else 270
+
+
 # ---------- proceso principal ----------
 
 def process(img, plantilla_info):
@@ -304,6 +334,11 @@ def process(img, plantilla_info):
 
     img = _redim(img)
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+
+    # Verificar orientacion ANTES de procesar (comparacion rapida por miniatura)
+    angulo = _verificar_orientacion(gray, plantilla_gray)
+    if angulo != 0:
+        raise OrientacionErronea(angulo)
 
     # Calibrar grid de la respuesta sobre su propio thresh.
     thresh_resp = cv2.adaptiveThreshold(
@@ -419,7 +454,15 @@ def main():
         img = cv2.imread(str(img_path))
         if img is None:
             continue
-        respuestas, codigo = process(img, plantilla_gray)
+        try:
+            respuestas, codigo = process(img, plantilla_gray)
+        except OrientacionErronea as exc:
+            results.append({
+                "archivo": img_path.name,
+                "ok": False,
+                "error": f"ALINEACION ERRONEA — suba la imagen correctamente (rotada {exc.angulo}°)"
+            })
+            break  
         marcadas = sum(1 for v in respuestas.values() if v is not None)
         nulas    = sum(1 for v in respuestas.values() if v is None)
         results.append({

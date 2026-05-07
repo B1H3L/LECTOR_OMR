@@ -1,7 +1,11 @@
 import sys
 import argparse
 import io
+import logging
+import logging.handlers
+import signal
 import threading
+import traceback
 import concurrent.futures
 import time
 import uuid
@@ -10,12 +14,71 @@ import numpy as np
 from flask import Flask, request, jsonify
 from pathlib import Path
 
- 
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import main as omr
 import pdf_utils
 
+
+# Logging: consola + archivo rotativo (10 MB × 5 archivos)
+
+_LOG_DIR = Path(__file__).resolve().parent.parent / "logs"
+_LOG_DIR.mkdir(exist_ok=True)
+_LOG_FILE = _LOG_DIR / "omr_api.log"
+
+_fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s — %(message)s")
+
+_file_handler = logging.handlers.RotatingFileHandler(
+    _LOG_FILE, maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8"
+)
+_file_handler.setFormatter(_fmt)
+
+_console_handler = logging.StreamHandler(sys.stdout)
+_console_handler.setFormatter(_fmt)
+
+logging.basicConfig(level=logging.INFO, handlers=[_file_handler, _console_handler])
+log = logging.getLogger(__name__)
+
+
+# Captura excepciones que matan el proceso (crashes inesperados)
+def _hook_excepciones(tipo, valor, tb):
+    log.critical("PROCESO CAÍDO — excepción no capturada:\n%s",
+                 "".join(traceback.format_exception(tipo, valor, tb)))
+
+sys.excepthook = _hook_excepciones
+
+
+# Captura señales de apagado (Ctrl+C, kill, systemd stop)
+def _hook_senal(sig, frame):
+    log.warning("Servidor detenido por señal %s", signal.Signals(sig).name)
+    sys.exit(0)
+
+for _sig in (signal.SIGINT, signal.SIGTERM):
+    try:
+        signal.signal(_sig, _hook_senal)
+    except (OSError, ValueError):
+        pass  # En Windows SIGTERM puede no estar disponible
+# ---------------------------------------------------------------------------
+
 app = Flask(__name__)
+
+
+# Registra todos los errores HTTP 4xx y 5xx en el log
+@app.after_request
+def _log_respuesta(response):
+    if response.status_code >= 400:
+        nivel = logging.ERROR if response.status_code >= 500 else logging.WARNING
+        log.log(nivel, "HTTP %s %s → %d",
+                request.method, request.path, response.status_code)
+    return response
+
+
+# Captura cualquier excepción no manejada dentro de Flask
+@app.errorhandler(Exception)
+def _error_no_manejado(exc):
+    log.error("Excepción no manejada en %s %s:\n%s",
+              request.method, request.path, traceback.format_exc())
+    return jsonify({"ok": False, "error": "Error interno del servidor"}), 500
 
 try:
     _plantilla = omr.cargar_plantilla()
@@ -43,7 +106,17 @@ def _resultado_imagen(img, nombre_base, pagina=None):
     try:
         with _omr_lock:
             respuestas, codigo = omr.process(img, _plantilla)
+    except omr.OrientacionErronea as exc:
+        log.warning("Orientacion erronea [%s pag=%s]: rotada %d°",
+                    nombre_base, pagina, exc.angulo)
+        return {
+            **base,
+            "ok": False,
+            "error": f"ALINEACION ERRONEA — suba la imagen correctamente (rotada {exc.angulo}°)",
+        }
     except Exception as e:
+        log.error("Error en OMR [%s pag=%s]: %s\n%s",
+                  nombre_base, pagina, e, traceback.format_exc())
         return {**base, "ok": False, "error": f"Error interno: {e}"}
 
     if not respuestas:
@@ -60,7 +133,7 @@ def _resultado_imagen(img, nombre_base, pagina=None):
     }
 
 
-def _procesar_archivo(nombre, datos):
+def _procesar_archivo(nombre, datos, on_progress=None):
     """Procesa los bytes de un archivo (imagen o PDF) y devuelve lista de resultados."""
     ext = Path(nombre).suffix.lower()
 
@@ -76,6 +149,8 @@ def _procesar_archivo(nombre, datos):
 
     # --- PDF: convertir cada página y procesar por separado ---
     if ext in EXTENSIONES_PDF:
+        if on_progress:
+            on_progress({"fase": "conversion", "pagina_actual": 0, "total_paginas": None})
         try:
             imagenes = pdf_utils.pdf_a_imagenes(datos)
         except Exception as e:
@@ -84,31 +159,46 @@ def _procesar_archivo(nombre, datos):
         if not imagenes:
             return [{"archivo": nombre, "ok": False, "error": "El PDF no contiene páginas"}]
 
-        # Procesar páginas del PDF en paralelo, capturando errores por página
-        paginas = [None] * len(imagenes)
+        total_pag = len(imagenes)
+        completadas = [0]
+        completadas_lock = threading.Lock()
+
+        if on_progress:
+            on_progress({"fase": "lectura", "pagina_actual": 0, "total_paginas": total_pag})
+
+        def _procesar_pag(i, img):
+            res = _resultado_imagen(img, nombre, i + 1)
+            with completadas_lock:
+                completadas[0] += 1
+                if on_progress:
+                    on_progress({"fase": "lectura",
+                                 "pagina_actual": completadas[0],
+                                 "total_paginas": total_pag})
+            return i, res
+
+        paginas = [None] * total_pag
         with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
-            tareas = {ex.submit(_resultado_imagen, img, nombre, i + 1): i
+            tareas = {ex.submit(_procesar_pag, i, img): i
                       for i, img in enumerate(imagenes)}
             for fut in concurrent.futures.as_completed(tareas):
                 idx = tareas[fut]
                 try:
-                    paginas[idx] = fut.result()
+                    idx_res, res = fut.result()
+                    paginas[idx_res] = res
                 except Exception as e:
-                    paginas[idx] = {
-                        "archivo": nombre,
-                        "pagina": idx + 1,
-                        "ok": False,
-                        "error": f"Error inesperado: {e}"
-                    }
+                    paginas[idx] = {"archivo": nombre, "pagina": idx + 1,
+                                    "ok": False, "error": f"Error inesperado: {e}"}
         return paginas
-
-    # --- Imagen normal ---
+    if on_progress:
+        on_progress({"fase": "lectura", "pagina_actual": 0, "total_paginas": 1})
     arr = np.frombuffer(datos, dtype=np.uint8)
     img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if img is None:
         return [{"archivo": nombre, "ok": False, "error": "No se pudo decodificar la imagen"}]
-
-    return [_resultado_imagen(img, nombre)]
+    resultado = _resultado_imagen(img, nombre)
+    if on_progress:
+        on_progress({"fase": "lectura", "pagina_actual": 1, "total_paginas": 1})
+    return [resultado]
 
 
 def _leer_archivos_request():
@@ -132,7 +222,7 @@ def _leer_archivos_request():
     return pares
 
 
-def _ejecutar_lote(pares):
+def _ejecutar_lote(pares, on_progress=None):
     """Procesa una lista de (nombre, datos, err_lectura) y arma la respuesta final."""
     resultados = []
     pendientes = []
@@ -145,7 +235,8 @@ def _ejecutar_lote(pares):
 
     if pendientes:
         with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
-            futuros = [(n, ex.submit(_procesar_archivo, n, d)) for n, d in pendientes]
+            futuros = [(n, ex.submit(_procesar_archivo, n, d, on_progress))
+                       for n, d in pendientes]
             for nombre, fut in futuros:
                 try:
                     resultados.extend(fut.result())
@@ -196,8 +287,12 @@ def _purgar_jobs():
 
 
 def _correr_job(job_id, pares):
+    def on_progress(info):
+        with _jobs_lock:
+            _jobs[job_id].update(info)
+
     try:
-        respuesta = _ejecutar_lote(pares)
+        respuesta = _ejecutar_lote(pares, on_progress=on_progress)
         with _jobs_lock:
             _jobs[job_id].update({
                 "estado": "listo",
@@ -259,7 +354,10 @@ def resultado(job_id):
             "ok": True,
             "job_id": job_id,
             "estado": "procesando",
-            "total_archivos": snapshot.get("total_archivos"),
+            "total_archivos":  snapshot.get("total_archivos"),
+            "fase":            snapshot.get("fase"),
+            "pagina_actual":   snapshot.get("pagina_actual"),
+            "total_paginas":   snapshot.get("total_paginas"),
         }), 200
 
     if estado == "error":
