@@ -12,7 +12,7 @@
 
     ---
 
-    Construida con **Flask**, expone endpoints `POST /procesar` y `POST /procesar/async` para integrarse fácilmente con cualquier sistema externo (LMS, plataformas educativas, apps móviles). Acepta imágenes sueltas o múltiples archivos en una sola petición, valida extensiones y límites de tamaño (máx. 20 MB) y devuelve JSON estructurado con las respuestas detectadas.
+    Construida con **Flask**, expone endpoints `POST /procesar` y `POST /procesar_async` para integrarse fácilmente con cualquier sistema externo (LMS, plataformas educativas, apps móviles). Acepta imágenes sueltas o múltiples archivos en una sola petición, valida extensiones y límites de tamaño (máx. 20 MB) y devuelve JSON estructurado con las respuestas detectadas.
 
 -   :material-file-pdf-box:{ .lg .middle } **Soporte PDF nativo**
 
@@ -24,7 +24,7 @@
 
     ---
 
-    El endpoint `POST /procesar/async` encola el trabajo en segundo plano y devuelve de inmediato un `job_id`. El cliente puede consultar el estado con `GET /procesar/async/{job_id}` (`pendiente` → `procesando` → `listo`) sin bloquear la interfaz. Los jobs completados se conservan **1 hora** y luego se eliminan automáticamente.
+    El endpoint `POST /procesar_async` encola el trabajo en segundo plano y devuelve de inmediato un `job_id`. El cliente puede consultar el estado con `GET /resultado/{job_id}` (`procesando` → `listo`) sin bloquear la interfaz. Para abortar un job, usa `DELETE /resultado/{job_id}`. Los jobs completados se conservan **1 hora** y luego se eliminan automáticamente.
 
 </div>
 

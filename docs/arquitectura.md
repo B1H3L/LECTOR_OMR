@@ -135,11 +135,12 @@ Recibe una imagen OpenCV ya decodificada, llama al motor OMR protegido por `_omr
 
 - **El lock es obligatorio:** el motor OMR no es thread-safe. Si quitas el `with _omr_lock`, el sistema se comportará de forma impredecible bajo carga concurrente.
 
-#### `_procesar_archivo(nombre, datos)`
+#### `_procesar_archivo(nombre, datos, cancel_flag, reg_executor)`
 Recibe el nombre y los bytes raw de un archivo. Decide si es imagen o PDF, valida extensión y tamaño, y orquesta el procesamiento:
 
-- Si es **PDF**: llama a `pdf_utils.pdf_a_imagenes()` y procesa cada página en paralelo con `ThreadPoolExecutor`.
+- Si es **PDF**: llama a `pdf_utils.pdf_a_imagenes()` y procesa cada página en paralelo con `ThreadPoolExecutor`. Registra el executor en `reg_executor` para que pueda ser cancelado externamente.
 - Si es **imagen**: decodifica con OpenCV y llama a `_resultado_imagen()`.
+- Comprueba `cancel_flag` antes de cada operación costosa. Si está activo, lanza `_JobCancelado` inmediatamente.
 
 **Puedes cambiar aquí:**
 
@@ -148,15 +149,16 @@ Recibe el nombre y los bytes raw de un archivo. Decide si es imagen o PDF, valid
 - `MAX_WORKERS`: número de páginas de PDF procesadas en paralelo (actualmente 5).
 
 #### `_leer_archivos_request()`
-Lee los archivos del request Flask. Soporta tanto `imagenes[]` (múltiples archivos) como `imagen` (archivo único). Devuelve una lista de tuplas `(nombre, bytes)`.
+Lee los archivos del request Flask. Soporta tanto `imagenes[]` (múltiples archivos) como `imagen` (archivo único). Devuelve una lista de tuplas `(nombre, bytes, error)`.
 
-#### `_ejecutar_lote(pares)`
-Itera sobre todos los archivos recibidos, llama a `_procesar_archivo()` por cada uno, y arma el JSON de respuesta final con totales de éxito/error.
+#### `_ejecutar_lote(pares, cancel_flag, reg_executor)`
+Itera sobre todos los archivos recibidos, llama a `_procesar_archivo()` por cada uno, y arma el JSON de respuesta final con totales de éxito/error. Crea su propio `ThreadPoolExecutor` y lo registra en `reg_executor` para cancelación inmediata.
 
 #### Jobs asíncronos (`_jobs`, `_correr_job`, `_purgar_jobs`)
 Los jobs se guardan en el diccionario `_jobs` en memoria. **Si la API se reinicia, todos los jobs pendientes o completados se pierden.** Si necesitas persistencia de jobs, habría que reemplazar este dict por una base de datos o Redis.
 
 - `JOB_TTL_SEG` (3600 s = 1 hora): tiempo que se conserva un job completado antes de eliminarse. Puedes aumentarlo si los clientes tardan mucho en consultar el resultado.
+- Cada job guarda internamente `_cancel_flag` (un `threading.Event`) y `_executores` (lista de todos los `ThreadPoolExecutor` activos). El endpoint `DELETE /resultado/{job_id}` los usa para abortar todo al instante.
 
 ---
 
@@ -267,26 +269,41 @@ Contiene toda la lógica de visión por computadora.
 
 Expone los endpoints REST y gestiona el ciclo de vida de los jobs asíncronos.
 
-```
-Cliente
-  │
-  ├── POST /procesar          →  _leer_archivos_request()
-  │                               └── _ejecutar_lote()
-  │                                     └── _procesar_archivo()  (por archivo)
-  │                                           ├── pdf_utils.pdf_a_imagenes()  (si PDF)
-  │                                           └── _resultado_imagen()  (por imagen)
-  │
-  └── POST /procesar/async    →  Encola en ThreadPoolExecutor
-        GET /procesar/async/{id}  →  Consulta estado del job
-```
+=== "Endpoints"
 
-**Límites de seguridad:**
+    | Método | Ruta | Descripción |
+    |---|---|---|
+    | `POST` | `/procesar` | Procesamiento síncrono, devuelve resultados al instante |
+    | `POST` | `/procesar_async` | Encola el trabajo en segundo plano, devuelve `job_id` |
+    | `GET` | `/resultado/{job_id}` | Consulta estado y progreso de un job |
+    | `DELETE` | `/resultado/{job_id}` | Cancela un job en curso |
+    | `GET` | `/ping` | Health-check del servidor |
 
-| Límite | Valor |
-|---|---|
-| Tamaño máximo por archivo | 20 MB |
-| Workers paralelos (PDF) | 5 |
-| TTL de jobs completados | 1 hora |
+=== "Flujo interno"
+
+    ```
+    Cliente
+      │
+      ├── POST /procesar              →  _leer_archivos_request()
+      │                                    └── _ejecutar_lote()
+      │                                          └── _procesar_archivo()  (por archivo)
+      │                                                ├── pdf_utils.pdf_a_imagenes()  (si PDF)
+      │                                                └── _resultado_imagen()  (por imagen)
+      │
+      ├── POST /procesar_async        →  Encola job en hilo de fondo
+      │     GET /resultado/{job_id}   →  Consulta estado y progreso del job
+      │  DELETE /resultado/{job_id}   →  Cancela un job en curso
+      │
+      └── GET  /ping                  →  Health-check del servidor
+    ```
+
+=== "Límites de seguridad"
+
+    | Límite | Valor |
+    |---|---|
+    | Tamaño máximo por archivo | 20 MB |
+    | Workers paralelos (PDF) | 5 |
+    | TTL de jobs completados | 1 hora |
 
 ---
 

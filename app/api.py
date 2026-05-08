@@ -133,8 +133,11 @@ def _resultado_imagen(img, nombre_base, pagina=None):
     }
 
 
-def _procesar_archivo(nombre, datos, on_progress=None):
+def _procesar_archivo(nombre, datos, cancel_flag, reg_executor, on_progress=None):
     """Procesa los bytes de un archivo (imagen o PDF) y devuelve lista de resultados."""
+    if cancel_flag.is_set():
+        raise _JobCancelado()
+
     ext = Path(nombre).suffix.lower()
 
     if ext not in EXTENSIONES_PERMITIDAS | EXTENSIONES_PDF:
@@ -159,6 +162,9 @@ def _procesar_archivo(nombre, datos, on_progress=None):
         if not imagenes:
             return [{"archivo": nombre, "ok": False, "error": "El PDF no contiene páginas"}]
 
+        if cancel_flag.is_set():
+            raise _JobCancelado()
+
         total_pag = len(imagenes)
         completadas = [0]
         completadas_lock = threading.Lock()
@@ -167,6 +173,8 @@ def _procesar_archivo(nombre, datos, on_progress=None):
             on_progress({"fase": "lectura", "pagina_actual": 0, "total_paginas": total_pag})
 
         def _procesar_pag(i, img):
+            if cancel_flag.is_set():
+                raise _JobCancelado()
             res = _resultado_imagen(img, nombre, i + 1)
             with completadas_lock:
                 completadas[0] += 1
@@ -177,24 +185,37 @@ def _procesar_archivo(nombre, datos, on_progress=None):
             return i, res
 
         paginas = [None] * total_pag
-        with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
-            tareas = {ex.submit(_procesar_pag, i, img): i
+        ex_inner = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS)
+        reg_executor(ex_inner)
+        try:
+            tareas = {ex_inner.submit(_procesar_pag, i, img): i
                       for i, img in enumerate(imagenes)}
             for fut in concurrent.futures.as_completed(tareas):
                 idx = tareas[fut]
                 try:
                     idx_res, res = fut.result()
                     paginas[idx_res] = res
+                except _JobCancelado:
+                    raise
+                except concurrent.futures.CancelledError:
+                    raise _JobCancelado()
                 except Exception as e:
                     paginas[idx] = {"archivo": nombre, "pagina": idx + 1,
                                     "ok": False, "error": f"Error inesperado: {e}"}
+        finally:
+            ex_inner.shutdown(wait=False)
         return paginas
+
+    if cancel_flag.is_set():
+        raise _JobCancelado()
     if on_progress:
         on_progress({"fase": "lectura", "pagina_actual": 0, "total_paginas": 1})
     arr = np.frombuffer(datos, dtype=np.uint8)
     img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if img is None:
         return [{"archivo": nombre, "ok": False, "error": "No se pudo decodificar la imagen"}]
+    if cancel_flag.is_set():
+        raise _JobCancelado()
     resultado = _resultado_imagen(img, nombre)
     if on_progress:
         on_progress({"fase": "lectura", "pagina_actual": 1, "total_paginas": 1})
@@ -222,7 +243,7 @@ def _leer_archivos_request():
     return pares
 
 
-def _ejecutar_lote(pares, on_progress=None):
+def _ejecutar_lote(pares, cancel_flag, reg_executor, on_progress=None):
     """Procesa una lista de (nombre, datos, err_lectura) y arma la respuesta final."""
     resultados = []
     pendientes = []
@@ -234,18 +255,26 @@ def _ejecutar_lote(pares, on_progress=None):
             pendientes.append((nombre, datos))
 
     if pendientes:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
-            futuros = [(n, ex.submit(_procesar_archivo, n, d, on_progress))
+        ex_outer = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS)
+        reg_executor(ex_outer)
+        try:
+            futuros = [(n, ex_outer.submit(_procesar_archivo, n, d, cancel_flag, reg_executor, on_progress))
                        for n, d in pendientes]
             for nombre, fut in futuros:
                 try:
                     resultados.extend(fut.result())
+                except _JobCancelado:
+                    raise
+                except concurrent.futures.CancelledError:
+                    raise _JobCancelado()
                 except Exception as e:
                     resultados.append({
                         "archivo": nombre,
                         "ok": False,
                         "error": f"Error inesperado: {e}"
                     })
+        finally:
+            ex_outer.shutdown(wait=False)
 
     total_ok = sum(1 for r in resultados if r.get("ok"))
     total_err = len(resultados) - total_ok
@@ -267,7 +296,8 @@ def procesar():
             "error": "Falta el campo 'imagenes[]' (o 'imagen') en el formulario"
         }), 400
 
-    return jsonify(_ejecutar_lote(pares)), 200
+    _no_cancel = threading.Event()
+    return jsonify(_ejecutar_lote(pares, _no_cancel, lambda _: None)), 200
 
 
 _jobs = {}           
@@ -275,30 +305,58 @@ _jobs_lock = threading.Lock()
 JOB_TTL_SEG = 60 * 60  # los jobs terminados expiran tras 1 hora
 
 
+class _JobCancelado(BaseException):
+    """Señal interna para abortar un job cuando el cliente solicita cancelación."""
+    pass
+
+
 def _purgar_jobs():
     """Elimina jobs terminados que ya pasaron el TTL."""
     ahora = time.time()
     with _jobs_lock:
         muertos = [jid for jid, j in _jobs.items()
-                   if j.get("estado") in ("listo", "error")
+                   if j.get("estado") in ("listo", "error", "cancelado")
                    and ahora - j.get("fin", ahora) > JOB_TTL_SEG]
         for jid in muertos:
             _jobs.pop(jid, None)
 
 
 def _correr_job(job_id, pares):
+    cancel_flag = threading.Event()
+    executores = []
+    executores_lock = threading.Lock()
+
+    with _jobs_lock:
+        _jobs[job_id]["_cancel_flag"] = cancel_flag
+        _jobs[job_id]["_executores"] = executores
+        _jobs[job_id]["_executores_lock"] = executores_lock
+
+    def reg_executor(ex):
+        with executores_lock:
+            executores.append(ex)
+
     def on_progress(info):
         with _jobs_lock:
-            _jobs[job_id].update(info)
+            job = _jobs.get(job_id)
+            if job is not None:
+                job.update(info)
 
     try:
-        respuesta = _ejecutar_lote(pares, on_progress=on_progress)
+        respuesta = _ejecutar_lote(pares, cancel_flag, reg_executor, on_progress=on_progress)
         with _jobs_lock:
+            job = _jobs.get(job_id)
+            if job and job.get("cancelado"):
+                _jobs[job_id].update({"estado": "cancelado", "fin": time.time()})
+                return
             _jobs[job_id].update({
                 "estado": "listo",
                 "fin": time.time(),
                 "respuesta": respuesta,
             })
+    except _JobCancelado:
+        with _jobs_lock:
+            if job_id in _jobs:
+                _jobs[job_id].update({"estado": "cancelado", "fin": time.time()})
     except Exception as e:
         with _jobs_lock:
             _jobs[job_id].update({
@@ -368,11 +426,63 @@ def resultado(job_id):
             "error": snapshot.get("error"),
         }), 200
 
+    if estado == "cancelado":
+        return jsonify({
+            "ok": False,
+            "job_id": job_id,
+            "estado": "cancelado",
+            "error": "El job fue cancelado por el cliente",
+        }), 200
+
     # estado == "listo"
     respuesta = dict(snapshot.get("respuesta") or {})
     respuesta["job_id"] = job_id
     respuesta["estado"] = "listo"
     return jsonify(respuesta), 200
+
+
+@app.delete("/resultado/<job_id>")
+def cancelar_job(job_id):
+    """Cancela un job: señaliza el flag y mata todos los futuros pendientes al instante."""
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if job is None:
+            return jsonify({"ok": False, "error": "job_id no encontrado"}), 404
+        estado_actual = job.get("estado")
+        if estado_actual != "procesando":
+            return jsonify({
+                "ok": False,
+                "error": f"El job ya finalizó con estado '{estado_actual}'",
+            }), 409
+        job["cancelado"] = True
+        job["estado"] = "cancelado"
+        job["fin"] = time.time()
+        cancel_flag = job.get("_cancel_flag")
+        executores_lock = job.get("_executores_lock")
+        executores_ref = job.get("_executores")
+
+    # 1. Avisar a todos los workers activos que deben abortar
+    if cancel_flag:
+        cancel_flag.set()
+
+    # 2. Cancelar todos los futuros en cola y cerrar los executors inmediatamente
+    if executores_lock is not None and executores_ref is not None:
+        with executores_lock:
+            snapshot = list(executores_ref)
+    else:
+        snapshot = []
+
+    for ex in snapshot:
+        try:
+            ex.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
+
+    return jsonify({
+        "ok": True,
+        "job_id": job_id,
+        "mensaje": "Cancelación ejecutada. Todo el procesamiento pendiente ha sido abortado.",
+    }), 200
 
 
 @app.get("/ping")

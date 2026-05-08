@@ -164,6 +164,57 @@ Consulta el estado y progreso de un trabajo asíncrono.
 
 ---
 
+## DELETE `/resultado/{job_id}`
+
+Cancela un job asíncrono que está en curso.
+
+### Parámetros de ruta
+
+| Parámetro | Descripción |
+|---|---|
+| `job_id` | ID devuelto por `POST /procesar_async` |
+
+### Response `200 OK` — Cancelación ejecutada
+
+```json
+{
+  "ok": true,
+  "job_id": "a3f9c1b2...",
+  "mensaje": "Cancelación ejecutada. Todo el procesamiento pendiente ha sido abortado."
+}
+```
+
+!!! note "Comportamiento de la cancelación"
+    La cancelación es **inmediata para todo el trabajo pendiente**: todos los futuros que aún no habían empezado son descartados en el acto (`cancel_futures=True`). Las páginas o imágenes que ya estaban en mitad de procesamiento terminan su operación OMR actual (el motor no es interrumpible a mitad de cálculo), pero no se guarda ni devuelve ningún resultado parcial.
+
+### Response `409 Conflict` — Job ya finalizado
+
+```json
+{
+  "ok": false,
+  "error": "El job ya finalizó con estado 'listo'"
+}
+```
+
+### Response `404 Not Found`
+
+```json
+{ "ok": false, "error": "job_id no encontrado" }
+```
+
+Cuando consultes `GET /resultado/{job_id}` después de cancelar:
+
+```json
+{
+  "ok": false,
+  "job_id": "a3f9c1b2...",
+  "estado": "cancelado",
+  "error": "El job fue cancelado por el cliente"
+}
+```
+
+---
+
 ## GET `/ping`
 
 Verifica que el servidor esté activo.
@@ -198,4 +249,5 @@ Cuando una imagen no puede procesarse, su entrada en `resultados` tendrá `ok: f
 | `202` | Job asíncrono encolado correctamente |
 | `400` | Petición inválida (falta archivo, tipo no soportado, etc.) |
 | `404` | Job no encontrado |
+| `409` | Operación no aplicable al estado actual del job |
 | `500` | Error interno del servidor (ver logs para detalles) |

@@ -124,6 +124,36 @@ El campo `fase` indica en qué etapa está:
 }
 ```
 
+### 3. Cancelar el trabajo
+
+Si el usuario quiere abortar el procesamiento antes de que termine:
+
+```bash
+curl -X DELETE http://localhost:5000/resultado/a3f9c1b2d4e8f1a0b3c21234567890ab
+```
+
+```json title="Respuesta 200"
+{
+  "ok": true,
+  "job_id": "a3f9c1b2...",
+  "mensaje": "Cancelación ejecutada. Todo el procesamiento pendiente ha sido abortado."
+}
+```
+
+Tras cancelar, cualquier consulta a `GET /resultado/{job_id}` devuelve:
+
+```json
+{
+  "ok": false,
+  "job_id": "a3f9c1b2...",
+  "estado": "cancelado",
+  "error": "El job fue cancelado por el cliente"
+}
+```
+
+!!! info "Cancelación inmediata"
+    Los archivos que aún no habían empezado a procesarse se descartan en el acto. La imagen o página que ya estaba siendo analizada por el motor OMR termina su operación actual, pero el resultado se descarta y no se devuelve.
+
 ---
 
 ## Lector de PDFs por línea de comandos
