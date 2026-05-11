@@ -221,34 +221,49 @@ def _detectar_codigo_grid(img_color, hint_xs=None, hint_ys=None):
         if len(ys_c) >= 7:
             xs_dens.append((cx, len(ys_c), ys_c))
 
+    #  Buscar 8 columnas con espaciado uniforme.
+    #  Cuando hay columnas espurias detectadas entre dos columnas reales (p.ej.
+    #  por ruido JPEG), la deduplicación secuencial puede consumir columnas
+    #  legítimas.  Para conjuntos pequeños (≤13) se prueban todas las
+    #  combinaciones de 8 columnas; para conjuntos mayores se usa la ventana
+    #  deslizante clásica con deduplicación previa.
+    xs_dens.sort(key=lambda t: t[0])
+
     if len(xs_dens) < 8:
         return None
 
-    # Eliminar columnas duplicadas cercanas (<20 px), conservar la mas densa.
-    xs_dens.sort(key=lambda t: t[0])
-    filt = []
-    for t in xs_dens:
-        if filt and (t[0] - filt[-1][0]) < 20:
-            if t[1] > filt[-1][1]:
-                filt[-1] = t
-        else:
-            filt.append(t)
-
-    if len(filt) < 8:
-        return None
-
-    #  Buscar 8 columnas consecutivas con espaciado uniforme.
     mejor = None
-    for i in range(len(filt) - 7):
-        g = filt[i:i + 8]
-        xs_g = [t[0] for t in g]
-        gaps = [xs_g[j + 1] - xs_g[j] for j in range(7)]
-        if not (all(14 <= d <= 35 for d in gaps) and max(gaps) - min(gaps) < 10):
-            continue
-        var = float(np.var(gaps))
-        score = (-sum(t[1] for t in g), var)
-        if mejor is None or score < mejor[0]:
-            mejor = (score, g)
+
+    if len(xs_dens) <= 13:
+        from itertools import combinations as _combs
+        for combo in _combs(xs_dens, 8):
+            xs_g = [t[0] for t in combo]
+            gaps = [xs_g[j + 1] - xs_g[j] for j in range(7)]
+            if not (all(14 <= d <= 35 for d in gaps) and max(gaps) - min(gaps) < 10):
+                continue
+            var = float(np.var(gaps))
+            score = (-sum(t[1] for t in combo), var)
+            if mejor is None or score < mejor[0]:
+                mejor = (score, list(combo))
+    else:
+        filt = []
+        for t in xs_dens:
+            if filt and (t[0] - filt[-1][0]) < 20:
+                if t[1] > filt[-1][1]:
+                    filt[-1] = t
+            else:
+                filt.append(t)
+
+        for i in range(len(filt) - 7):
+            g = filt[i:i + 8]
+            xs_g = [t[0] for t in g]
+            gaps = [xs_g[j + 1] - xs_g[j] for j in range(7)]
+            if not (all(14 <= d <= 35 for d in gaps) and max(gaps) - min(gaps) < 10):
+                continue
+            var = float(np.var(gaps))
+            score = (-sum(t[1] for t in g), var)
+            if mejor is None or score < mejor[0]:
+                mejor = (score, g)
 
     if mejor is None:
         return None
