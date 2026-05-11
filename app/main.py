@@ -222,11 +222,6 @@ def _detectar_codigo_grid(img_color, hint_xs=None, hint_ys=None):
             xs_dens.append((cx, len(ys_c), ys_c))
 
     #  Buscar 8 columnas con espaciado uniforme.
-    #  Cuando hay columnas espurias detectadas entre dos columnas reales (p.ej.
-    #  por ruido JPEG), la deduplicación secuencial puede consumir columnas
-    #  legítimas.  Para conjuntos pequeños (≤13) se prueban todas las
-    #  combinaciones de 8 columnas; para conjuntos mayores se usa la ventana
-    #  deslizante clásica con deduplicación previa.
     xs_dens.sort(key=lambda t: t[0])
 
     if len(xs_dens) < 8:
