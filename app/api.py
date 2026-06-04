@@ -12,6 +12,7 @@ import uuid
 import cv2
 import numpy as np
 from flask import Flask, request, jsonify
+from werkzeug.exceptions import HTTPException
 from pathlib import Path
 
 
@@ -57,7 +58,7 @@ for _sig in (signal.SIGINT, signal.SIGTERM):
     try:
         signal.signal(_sig, _hook_senal)
     except (OSError, ValueError):
-        pass  # En Windows SIGTERM puede no estar disponible
+        pass  
 # ---------------------------------------------------------------------------
 
 app = Flask(__name__)
@@ -76,6 +77,8 @@ def _log_respuesta(response):
 # Captura cualquier excepción no manejada dentro de Flask
 @app.errorhandler(Exception)
 def _error_no_manejado(exc):
+    if isinstance(exc, HTTPException):
+        return jsonify({"ok": False, "error": exc.description}), exc.code
     log.error("Excepción no manejada en %s %s:\n%s",
               request.method, request.path, traceback.format_exc())
     return jsonify({"ok": False, "error": "Error interno del servidor"}), 500
@@ -461,11 +464,11 @@ def cancelar_job(job_id):
         executores_lock = job.get("_executores_lock")
         executores_ref = job.get("_executores")
 
-    # 1. Avisar a todos los workers activos que deben abortar
+    #  Avisar a todos los workers activos que deben abortar
     if cancel_flag:
         cancel_flag.set()
 
-    # 2. Cancelar todos los futuros en cola y cerrar los executors inmediatamente
+    # Cancelar todos los futuros en cola y cerrar los executors inmediatamente
     if executores_lock is not None and executores_ref is not None:
         with executores_lock:
             snapshot = list(executores_ref)

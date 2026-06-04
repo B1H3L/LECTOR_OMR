@@ -155,7 +155,8 @@ def _calibrar_grid(img_color, thresh):
                  / max(1, cv2.countNonZero(mask))
         return s / len(f)
 
-    fre = [f for f in fv if _fila_score(f) < HEADER_FILL_THR]
+    n_min_resp = len(secs) * 4
+    fre = [f for f in fv if len(f) >= n_min_resp or _fila_score(f) < HEADER_FILL_THR]
     if not fre:
         return None
 
