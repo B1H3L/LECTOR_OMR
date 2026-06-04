@@ -1,6 +1,8 @@
 import sys
 import argparse
-import io
+import base64
+# import io
+import json
 import logging
 import logging.handlers
 import signal
@@ -97,7 +99,7 @@ MAX_WORKERS = 5
 _omr_lock = threading.Lock()
 
 
-def _resultado_imagen(img, nombre_base, pagina=None):
+def _resultado_imagen(img, nombre_base, pagina=None, calib=None):
     """Ejecuta el OMR sobre una imagen OpenCV y devuelve el dict de resultado."""
     base = {"archivo": nombre_base}
     if pagina is not None:
@@ -108,7 +110,7 @@ def _resultado_imagen(img, nombre_base, pagina=None):
 
     try:
         with _omr_lock:
-            respuestas, codigo = omr.process(img, _plantilla)
+            respuestas, codigo = omr.process(img, _plantilla, calib=calib)
     except omr.OrientacionErronea as exc:
         log.warning("Orientacion erronea [%s pag=%s]: rotada %d°",
                     nombre_base, pagina, exc.angulo)
@@ -136,7 +138,7 @@ def _resultado_imagen(img, nombre_base, pagina=None):
     }
 
 
-def _procesar_archivo(nombre, datos, cancel_flag, reg_executor, on_progress=None):
+def _procesar_archivo(nombre, datos, cancel_flag, reg_executor, on_progress=None, calib=None, imagenes_pre=None):
     """Procesa los bytes de un archivo (imagen o PDF) y devuelve lista de resultados."""
     if cancel_flag.is_set():
         raise _JobCancelado()
@@ -147,20 +149,21 @@ def _procesar_archivo(nombre, datos, cancel_flag, reg_executor, on_progress=None
         return [{"archivo": nombre, "ok": False,
                  "error": f"Tipo de archivo no soportado: '{ext}'"}]
 
-    if not datos:
-        return [{"archivo": nombre, "ok": False, "error": "Archivo vacío"}]
-
-    if len(datos) > TAMANO_MAX_BYTES:
-        return [{"archivo": nombre, "ok": False, "error": "Archivo demasiado grande (max 20 MB)"}]
-
     # --- PDF: convertir cada página y procesar por separado ---
     if ext in EXTENSIONES_PDF:
-        if on_progress:
-            on_progress({"fase": "conversion", "pagina_actual": 0, "total_paginas": None})
-        try:
-            imagenes = pdf_utils.pdf_a_imagenes(datos)
-        except Exception as e:
-            return [{"archivo": nombre, "ok": False, "error": f"Error al leer PDF: {e}"}]
+        if imagenes_pre is not None:
+            imagenes = imagenes_pre
+        else:
+            if not datos:
+                return [{"archivo": nombre, "ok": False, "error": "Archivo vacío"}]
+            if len(datos) > TAMANO_MAX_BYTES:
+                return [{"archivo": nombre, "ok": False, "error": "Archivo demasiado grande (max 20 MB)"}]
+            if on_progress:
+                on_progress({"fase": "conversion", "pagina_actual": 0, "total_paginas": None})
+            try:
+                imagenes = pdf_utils.pdf_a_imagenes(datos)
+            except Exception as e:
+                return [{"archivo": nombre, "ok": False, "error": f"Error al leer PDF: {e}"}]
 
         if not imagenes:
             return [{"archivo": nombre, "ok": False, "error": "El PDF no contiene páginas"}]
@@ -178,7 +181,7 @@ def _procesar_archivo(nombre, datos, cancel_flag, reg_executor, on_progress=None
         def _procesar_pag(i, img):
             if cancel_flag.is_set():
                 raise _JobCancelado()
-            res = _resultado_imagen(img, nombre, i + 1)
+            res = _resultado_imagen(img, nombre, i + 1, calib=calib)
             with completadas_lock:
                 completadas[0] += 1
                 if on_progress:
@@ -209,6 +212,10 @@ def _procesar_archivo(nombre, datos, cancel_flag, reg_executor, on_progress=None
             ex_inner.shutdown(wait=False)
         return paginas
 
+    if not datos:
+        return [{"archivo": nombre, "ok": False, "error": "Archivo vacío"}]
+    if len(datos) > TAMANO_MAX_BYTES:
+        return [{"archivo": nombre, "ok": False, "error": "Archivo demasiado grande (max 20 MB)"}]
     if cancel_flag.is_set():
         raise _JobCancelado()
     if on_progress:
@@ -219,7 +226,7 @@ def _procesar_archivo(nombre, datos, cancel_flag, reg_executor, on_progress=None
         return [{"archivo": nombre, "ok": False, "error": "No se pudo decodificar la imagen"}]
     if cancel_flag.is_set():
         raise _JobCancelado()
-    resultado = _resultado_imagen(img, nombre)
+    resultado = _resultado_imagen(img, nombre, calib=calib)
     if on_progress:
         on_progress({"fase": "lectura", "pagina_actual": 1, "total_paginas": 1})
     return [resultado]
@@ -246,7 +253,7 @@ def _leer_archivos_request():
     return pares
 
 
-def _ejecutar_lote(pares, cancel_flag, reg_executor, on_progress=None):
+def _ejecutar_lote(pares, cancel_flag, reg_executor, on_progress=None, calib=None, imagenes_pre_map=None):
     """Procesa una lista de (nombre, datos, err_lectura) y arma la respuesta final."""
     resultados = []
     pendientes = []
@@ -261,8 +268,10 @@ def _ejecutar_lote(pares, cancel_flag, reg_executor, on_progress=None):
         ex_outer = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS)
         reg_executor(ex_outer)
         try:
-            futuros = [(n, ex_outer.submit(_procesar_archivo, n, d, cancel_flag, reg_executor, on_progress))
-                       for n, d in pendientes]
+            futuros = [(n, ex_outer.submit(
+                _procesar_archivo, n, d, cancel_flag, reg_executor, on_progress, calib,
+                imagenes_pre_map.get(n) if imagenes_pre_map else None
+            )) for n, d in pendientes]
             for nombre, fut in futuros:
                 try:
                     resultados.extend(fut.result())
@@ -290,22 +299,261 @@ def _ejecutar_lote(pares, cancel_flag, reg_executor, on_progress=None):
     }
 
 
+def _leer_calib_request():
+    """Lee el campo 'calibracion' del form (JSON string) y lo devuelve como dict o None."""
+    raw = request.form.get("calibracion")
+    if not raw:
+        return None
+    try:
+        c = json.loads(raw)
+        if not isinstance(c, dict):
+            return None
+        return c
+    except Exception:
+        return None
+
+
+@app.get("/plantilla")
+def get_plantilla():
+    """Devuelve base.png (redimensionada a 1584px) en base64 para uso del front en calibración."""
+    img_path = Path(__file__).resolve().parent.parent / "img" / "base.png"
+    if not img_path.exists():
+        return jsonify({"ok": False, "error": "Plantilla no encontrada"}), 404
+    img = cv2.imread(str(img_path))
+    if img is None:
+        return jsonify({"ok": False, "error": "No se pudo leer la plantilla"}), 500
+    img = omr._redim(img)
+    _, buf = cv2.imencode(".png", img)
+    encoded = base64.b64encode(buf.tobytes()).decode()
+    h, w = img.shape[:2]
+    return jsonify({"ok": True, "imagen": encoded, "mime": "image/png", "ancho": w, "alto": h})
+
+
+@app.post("/calibrar/preview")
+def calibrar_preview():
+    """Convierte la primera página del PDF (o imagen) a PNG base64 para previsualización."""
+    archivo = request.files.get("archivo") or request.files.get("imagen")
+    if archivo is None:
+        return jsonify({"ok": False, "error": "Falta el archivo (campo 'archivo' o 'imagen')"}), 400
+
+    nombre = archivo.filename or "sin_nombre"
+    ext = Path(nombre).suffix.lower()
+    datos = archivo.read()
+
+    if not datos:
+        return jsonify({"ok": False, "error": "Archivo vacío"}), 400
+    if len(datos) > TAMANO_MAX_BYTES:
+        return jsonify({"ok": False, "error": "Archivo demasiado grande (max 20 MB)"}), 400
+
+    if ext in EXTENSIONES_PDF:
+        try:
+            imagenes = pdf_utils.pdf_a_imagenes(datos, max_pages=1)
+        except Exception as e:
+            return jsonify({"ok": False, "error": f"Error al leer PDF: {e}"}), 400
+        if not imagenes:
+            return jsonify({"ok": False, "error": "El PDF no contiene páginas"}), 400
+        img = imagenes[0]
+    elif ext in EXTENSIONES_PERMITIDAS:
+        arr = np.frombuffer(datos, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if img is None:
+            return jsonify({"ok": False, "error": "No se pudo decodificar la imagen"}), 400
+    else:
+        return jsonify({"ok": False, "error": f"Tipo de archivo no soportado: '{ext}'"}), 400
+
+    img = omr._redim(img)
+
+    _, buf = cv2.imencode(".png", img)
+    encoded = base64.b64encode(buf.tobytes()).decode()
+    h, w = img.shape[:2]
+
+    # Intentar auto-detección para mostrar posiciones reales del scan
+    _, secs_p, ys_p = _plantilla
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    thresh = cv2.adaptiveThreshold(
+        gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv2.THRESH_BINARY_INV, 35, 10
+    )
+    cal = omr._calibrar_grid(img, thresh)
+
+    if cal is not None:
+        secs_r, ys_r, _ = cal
+        puntos_respuestas = [
+            [cx, ry]
+            for ry in ys_r
+            for sxs in secs_r
+            for cx in sxs
+        ]
+        # Codigo: deteccion real
+        pts_p = omr._puntos_referencia(secs_p, ys_p)
+        pts_r = omr._puntos_referencia(secs_r, ys_r)
+        M = cv2.getAffineTransform(pts_p, pts_r)
+        hint_ys = [M[1,0]*omr.CODIGO_XS_PLANTILLA[0] + M[1,1]*y + M[1,2]
+                   for y in omr.CODIGO_YS_PLANTILLA]
+        cod_cal = omr._detectar_codigo_grid(img, hint_ys=hint_ys)
+        if cod_cal is not None:
+            cod_xs, cod_ys, _ = cod_cal
+            puntos_codigo = [[cx, cy] for cx in cod_xs for cy in cod_ys]
+        else:
+            puntos_codigo = []
+        deteccion = "auto"
+    else:
+        # Fallback: posiciones de la plantilla como referencia
+        puntos_respuestas = [
+            [cx, ry]
+            for ry in ys_p
+            for sxs in secs_p
+            for cx in sxs
+        ]
+        puntos_codigo = [
+            [cx, cy]
+            for cx in omr.CODIGO_XS_PLANTILLA
+            for cy in omr.CODIGO_YS_PLANTILLA
+        ]
+        deteccion = "plantilla"
+
+    conv_id = None
+    if ext in EXTENSIONES_PDF:
+        _purgar_conversiones()
+        conv_id = uuid.uuid4().hex
+        with _conv_lock:
+            _conversiones[conv_id] = {"inicio": time.time(), "listo": False, "nombre": nombre}
+        threading.Thread(target=_convertir_pdf_bg, args=(conv_id, datos), daemon=True).start()
+
+    return jsonify({
+        "ok": True,
+        "imagen": encoded,
+        "mime": "image/png",
+        "ancho": w,
+        "alto": h,
+        "deteccion": deteccion,
+        "grilla": {
+            "respuestas": puntos_respuestas,
+            "codigo": puntos_codigo
+        },
+        "conversion_id": conv_id
+    })
+
+
+@app.post("/calibrar/debug")
+def calibrar_debug():
+    """Devuelve la imagen anotada con los puntos exactos donde el sistema leerá las burbujas.
+    Usar para verificar visualmente que la calibración es correcta antes de procesar."""
+    archivo = request.files.get("archivo") or request.files.get("imagen")
+    if archivo is None:
+        return jsonify({"ok": False, "error": "Falta el archivo"}), 400
+
+    nombre = archivo.filename or "sin_nombre"
+    ext = Path(nombre).suffix.lower()
+    datos = archivo.read()
+
+    if not datos:
+        return jsonify({"ok": False, "error": "Archivo vacío"}), 400
+
+    if ext in EXTENSIONES_PDF:
+        try:
+            imagenes = pdf_utils.pdf_a_imagenes(datos)
+        except Exception as e:
+            return jsonify({"ok": False, "error": f"Error al leer PDF: {e}"}), 400
+        if not imagenes:
+            return jsonify({"ok": False, "error": "PDF sin páginas"}), 400
+        img = imagenes[0]
+    elif ext in EXTENSIONES_PERMITIDAS:
+        arr = np.frombuffer(datos, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if img is None:
+            return jsonify({"ok": False, "error": "No se pudo decodificar la imagen"}), 400
+    else:
+        return jsonify({"ok": False, "error": f"Tipo no soportado: '{ext}'"}), 400
+
+    calib = _leer_calib_request()
+    plantilla_gray, secs_p, ys_p = _plantilla
+
+    img = omr._redim(img)
+    h_tmpl, w_tmpl = plantilla_gray.shape[:2]
+    if img.shape[:2] != (h_tmpl, w_tmpl):
+        img = cv2.resize(img, (w_tmpl, h_tmpl), interpolation=cv2.INTER_AREA)
+
+    if calib is not None:
+        ox = float(calib.get("offset_x", 0))
+        oy = float(calib.get("offset_y", 0))
+        secs_r = [[round(cx + ox) for cx in sec] for sec in secs_p]
+        ys_r   = [round(y  + oy) for y  in ys_p]
+        cod_xs = [round(x + ox) for x in omr.CODIGO_XS_PLANTILLA]
+        cod_ys = [round(y + oy) for y in omr.CODIGO_YS_PLANTILLA]
+    else:
+        secs_r = secs_p
+        ys_r   = ys_p
+        cod_xs = omr.CODIGO_XS_PLANTILLA
+        cod_ys = omr.CODIGO_YS_PLANTILLA
+
+    anotada = img.copy()
+
+    # Burbujas de respuestas — verde, numeradas cada 5 filas
+    for ri, ry in enumerate(ys_r):
+        for si, sxs in enumerate(secs_r):
+            for cx in sxs:
+                cv2.circle(anotada, (cx, ry), 8, (0, 220, 0), 1)
+            if ri % 5 == 0:
+                q = si * omr.N_FILAS + ri + 1
+                cv2.putText(anotada, str(q), (sxs[0] - 18, ry + 4),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.35, (0, 180, 255), 1)
+
+    # Burbujas de código — azul
+    for cx in cod_xs:
+        for cy in cod_ys:
+            cv2.circle(anotada, (cx, cy), 6, (255, 80, 0), 1)
+
+    _, buf = cv2.imencode(".png", anotada)
+    encoded = base64.b64encode(buf.tobytes()).decode()
+    h, w = anotada.shape[:2]
+    return jsonify({"ok": True, "imagen": encoded, "mime": "image/png", "ancho": w, "alto": h})
+
+
 @app.post("/procesar")
 def procesar():
+    conv_id = request.form.get("conversion_id")
+    calib   = _leer_calib_request()
+
+    if conv_id:
+        deadline = time.time() + 120
+        while time.time() < deadline:
+            with _conv_lock:
+                c = _conversiones.get(conv_id)
+            if c and c.get("listo"):
+                break
+            time.sleep(0.3)
+        with _conv_lock:
+            c = _conversiones.get(conv_id)
+        if not c or not c.get("listo"):
+            return jsonify({"ok": False, "error": "Conversión no disponible"}), 400
+        if c.get("error"):
+            return jsonify({"ok": False, "error": f"Error en conversión: {c['error']}"}), 400
+        nombre = c.get("nombre", "documento.pdf")
+        pares  = [(nombre, None, None)]
+        _no_cancel = threading.Event()
+        return jsonify(_ejecutar_lote(
+            pares, _no_cancel, lambda _: None,
+            calib=calib, imagenes_pre_map={nombre: c["imagenes"]}
+        )), 200
+
     pares = _leer_archivos_request()
     if not pares:
         return jsonify({
             "ok": False,
             "error": "Falta el campo 'imagenes[]' (o 'imagen') en el formulario"
         }), 400
-
     _no_cancel = threading.Event()
-    return jsonify(_ejecutar_lote(pares, _no_cancel, lambda _: None)), 200
+    return jsonify(_ejecutar_lote(pares, _no_cancel, lambda _: None, calib=calib)), 200
 
 
-_jobs = {}           
+_jobs = {}
 _jobs_lock = threading.Lock()
 JOB_TTL_SEG = 60 * 60  # los jobs terminados expiran tras 1 hora
+
+_conversiones = {}
+_conv_lock    = threading.Lock()
+CONV_TTL_SEG  = 600  # conversiones pre-cargadas expiran tras 10 min
 
 
 class _JobCancelado(BaseException):
@@ -324,7 +572,30 @@ def _purgar_jobs():
             _jobs.pop(jid, None)
 
 
-def _correr_job(job_id, pares):
+def _purgar_conversiones():
+    ahora = time.time()
+    with _conv_lock:
+        muertos = [cid for cid, c in _conversiones.items()
+                   if ahora - c.get("inicio", ahora) > CONV_TTL_SEG]
+        for cid in muertos:
+            _conversiones.pop(cid, None)
+
+
+def _convertir_pdf_bg(conv_id, datos):
+    try:
+        imgs = pdf_utils.pdf_a_imagenes(datos)
+        with _conv_lock:
+            if conv_id in _conversiones:
+                _conversiones[conv_id].update({"imagenes": imgs, "listo": True})
+        log.info("Conv bg %s: %d páginas listas", conv_id[:8], len(imgs))
+    except Exception as e:
+        log.error("Error conv bg %s: %s", conv_id[:8], e)
+        with _conv_lock:
+            if conv_id in _conversiones:
+                _conversiones[conv_id].update({"error": str(e), "listo": True})
+
+
+def _correr_job(job_id, pares, calib=None, imagenes_pre_map=None):
     cancel_flag = threading.Event()
     executores = []
     executores_lock = threading.Lock()
@@ -345,7 +616,7 @@ def _correr_job(job_id, pares):
                 job.update(info)
 
     try:
-        respuesta = _ejecutar_lote(pares, cancel_flag, reg_executor, on_progress=on_progress)
+        respuesta = _ejecutar_lote(pares, cancel_flag, reg_executor, on_progress=on_progress, calib=calib, imagenes_pre_map=imagenes_pre_map)
         with _jobs_lock:
             job = _jobs.get(job_id)
             if job and job.get("cancelado"):
@@ -369,8 +640,94 @@ def _correr_job(job_id, pares):
             })
 
 
+def _correr_job_conv(job_id, conv_id, calib=None):
+    """Espera la conversión bg y procesa las imágenes pre-cargadas."""
+    cancel_flag = threading.Event()
+    executores = []
+    executores_lock = threading.Lock()
+
+    with _jobs_lock:
+        _jobs[job_id]["_cancel_flag"] = cancel_flag
+        _jobs[job_id]["_executores"] = executores
+        _jobs[job_id]["_executores_lock"] = executores_lock
+
+    def reg_executor(ex):
+        with executores_lock:
+            executores.append(ex)
+
+    def on_progress(info):
+        with _jobs_lock:
+            job = _jobs.get(job_id)
+            if job is not None:
+                job.update(info)
+
+    on_progress({"fase": "conversion", "pagina_actual": 0, "total_paginas": None})
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        with _conv_lock:
+            c = _conversiones.get(conv_id)
+        if c and c.get("listo"):
+            break
+        time.sleep(0.3)
+
+    with _conv_lock:
+        c = _conversiones.get(conv_id)
+
+    if not c or not c.get("listo"):
+        with _jobs_lock:
+            _jobs[job_id].update({"estado": "error", "fin": time.time(),
+                                  "error": "Conversión no disponible (timeout)"})
+        return
+    if c.get("error"):
+        with _jobs_lock:
+            _jobs[job_id].update({"estado": "error", "fin": time.time(),
+                                  "error": f"Error en conversión: {c['error']}"})
+        return
+
+    imagenes = c.get("imagenes", [])
+    nombre   = c.get("nombre", "documento.pdf")
+    pares    = [(nombre, None, None)]
+
+    try:
+        respuesta = _ejecutar_lote(
+            pares, cancel_flag, reg_executor,
+            on_progress=on_progress, calib=calib,
+            imagenes_pre_map={nombre: imagenes}
+        )
+        with _jobs_lock:
+            job = _jobs.get(job_id)
+            if job and job.get("cancelado"):
+                _jobs[job_id].update({"estado": "cancelado", "fin": time.time()})
+                return
+            _jobs[job_id].update({"estado": "listo", "fin": time.time(), "respuesta": respuesta})
+    except _JobCancelado:
+        with _jobs_lock:
+            if job_id in _jobs:
+                _jobs[job_id].update({"estado": "cancelado", "fin": time.time()})
+    except Exception as e:
+        with _jobs_lock:
+            _jobs[job_id].update({"estado": "error", "fin": time.time(),
+                                  "error": f"Error inesperado: {e}"})
+
+
 @app.post("/procesar_async")
 def procesar_async():
+    conv_id = request.form.get("conversion_id")
+    calib   = _leer_calib_request()
+
+    if conv_id:
+        _purgar_jobs()
+        _purgar_conversiones()
+        with _conv_lock:
+            c = _conversiones.get(conv_id)
+        if c is None:
+            return jsonify({"ok": False, "error": "Conversión no encontrada o expirada"}), 400
+        job_id = uuid.uuid4().hex
+        with _jobs_lock:
+            _jobs[job_id] = {"estado": "procesando", "inicio": time.time(), "total_archivos": 1}
+        threading.Thread(target=_correr_job_conv, args=(job_id, conv_id, calib), daemon=True).start()
+        return jsonify({"ok": True, "job_id": job_id, "estado": "procesando", "total_archivos": 1}), 202
+
     pares = _leer_archivos_request()
     if not pares:
         return jsonify({
@@ -389,7 +746,7 @@ def procesar_async():
             "total_archivos": total_archivos,
         }
 
-    hilo = threading.Thread(target=_correr_job, args=(job_id, pares), daemon=True)
+    hilo = threading.Thread(target=_correr_job, args=(job_id, pares, calib), daemon=True)
     hilo.start()
 
     return jsonify({

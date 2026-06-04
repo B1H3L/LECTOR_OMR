@@ -5,7 +5,7 @@ import cv2
 ANCHO_OBJ = 1584
 
 
-def pdf_a_imagenes(datos: bytes, escala=None) -> list:
+def pdf_a_imagenes(datos: bytes, escala=None, max_pages=None) -> list:
     try:
         import fitz  # PyMuPDF
     except ImportError:
@@ -15,7 +15,9 @@ def pdf_a_imagenes(datos: bytes, escala=None) -> list:
 
     imagenes = []
     with fitz.open(stream=datos, filetype="pdf") as doc:
-        for pagina in doc:
+        for i, pagina in enumerate(doc):
+            if max_pages is not None and i >= max_pages:
+                break
             if escala is None:
                 ancho_pts = pagina.rect.width or 612.0
                 esc = (ANCHO_OBJ * 3) / ancho_pts

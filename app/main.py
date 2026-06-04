@@ -85,15 +85,15 @@ def _puntos_referencia(secs, ys_grid):
     ])
 
 
-def _alinear_plantilla_a_respuesta(plantilla_gray, pts_plantilla,
-                                   pts_respuesta, shape_destino):
-    M = cv2.getAffineTransform(pts_plantilla, pts_respuesta)
-    h, w = shape_destino
-    return cv2.warpAffine(
-        plantilla_gray, M, (w, h),
-        flags=cv2.INTER_LINEAR,
-        borderMode=cv2.BORDER_REPLICATE
-    )
+# def _alinear_plantilla_a_respuesta(plantilla_gray, pts_plantilla,
+#                                    pts_respuesta, shape_destino):
+#     M = cv2.getAffineTransform(pts_plantilla, pts_respuesta)
+#     h, w = shape_destino
+#     return cv2.warpAffine(
+#         plantilla_gray, M, (w, h),
+#         flags=cv2.INTER_LINEAR,
+#         borderMode=cv2.BORDER_REPLICATE
+#     )
 
 
 # ---------- calibracion de grid ----------
@@ -339,11 +339,20 @@ def _verificar_orientacion(img_gray, plantilla_gray):
 
 # ---------- proceso principal ----------
 
-def process(img, plantilla_info):
-    """plantilla_info = (plantilla_gray, secs_p, ys_p)."""
+def process(img, plantilla_info, calib=None):
+    """plantilla_info = (plantilla_gray, secs_p, ys_p).
+    calib = {"offset_x": float, "offset_y": float} — desplazamiento en px del scan vs plantilla.
+    El scan se fuerza al mismo tamano que la plantilla antes de procesar."""
     plantilla_gray, secs_p, ys_p = plantilla_info
 
     img = _redim(img)
+
+    # Solo forzar dimensiones exactas de la plantilla cuando viene calibración manual
+    if calib is not None:
+        h_tmpl, w_tmpl = plantilla_gray.shape[:2]
+        if img.shape[:2] != (h_tmpl, w_tmpl):
+            img = cv2.resize(img, (w_tmpl, h_tmpl), interpolation=cv2.INTER_AREA)
+
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
 
     # Verificar orientacion ANTES de procesar (comparacion rapida por miniatura)
@@ -351,24 +360,29 @@ def process(img, plantilla_info):
     if angulo != 0:
         raise OrientacionErronea(angulo)
 
-    # Calibrar grid de la respuesta sobre su propio thresh.
     thresh_resp = cv2.adaptiveThreshold(
         gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
         cv2.THRESH_BINARY_INV, 35, 10
     )
-    cal = _calibrar_grid(img, thresh_resp)
-    if cal is None:
-        return {}, None
-    secs_r, ys_r, avg_r = cal
 
-    # Alinear plantilla 
-    pts_p = _puntos_referencia(secs_p, ys_p)
-    pts_r = _puntos_referencia(secs_r, ys_r)
-    M = cv2.getAffineTransform(pts_p, pts_r)
+    if calib is not None:
+        ox = float(calib.get("offset_x", 0))
+        oy = float(calib.get("offset_y", 0))
+        secs_r = [[round(cx + ox) for cx in sec] for sec in secs_p]
+        ys_r   = [round(y  + oy) for y  in ys_p]
+        avg_r  = 8
+        M      = np.float32([[1, 0, ox], [0, 1, oy]])
+    else:
+        # Calibrar grid de la respuesta sobre su propio thresh.
+        cal = _calibrar_grid(img, thresh_resp)
+        if cal is None:
+            return {}, None
+        secs_r, ys_r, avg_r = cal
 
-    def _aplicar_M(x, y):
-        return (M[0, 0] * x + M[0, 1] * y + M[0, 2],
-                M[1, 0] * x + M[1, 1] * y + M[1, 2])
+        pts_p = _puntos_referencia(secs_p, ys_p)
+        pts_r = _puntos_referencia(secs_r, ys_r)
+        M = cv2.getAffineTransform(pts_p, pts_r)
+
     h_img, w_img = gray.shape
     plantilla_alineada = cv2.warpAffine(
         plantilla_gray, M, (w_img, h_img),
@@ -376,7 +390,6 @@ def process(img, plantilla_info):
         borderMode=cv2.BORDER_REPLICATE
     )
 
-   
     diff = cv2.subtract(plantilla_alineada, gray)
     _, marcas = cv2.threshold(diff, 40, 255, cv2.THRESH_BINARY)
 
@@ -405,8 +418,17 @@ def process(img, plantilla_info):
                 answers[q] = None
 
     # Leer CODIGO
-    hint_ys = [_aplicar_M(CODIGO_XS_PLANTILLA[0], y)[1] for y in CODIGO_YS_PLANTILLA]
-    cod_cal = _detectar_codigo_grid(img, hint_ys=hint_ys)
+    if calib is not None:
+        cod_xs  = [round(x + ox) for x in CODIGO_XS_PLANTILLA]
+        cod_ys  = [round(y + oy) for y in CODIGO_YS_PLANTILLA]
+        cod_cal = (cod_xs, cod_ys, 8)
+    else:
+        def _aplicar_M(x, y):
+            return (M[0, 0] * x + M[0, 1] * y + M[0, 2],
+                    M[1, 0] * x + M[1, 1] * y + M[1, 2])
+        hint_ys = [_aplicar_M(CODIGO_XS_PLANTILLA[0], y)[1] for y in CODIGO_YS_PLANTILLA]
+        cod_cal = _detectar_codigo_grid(img, hint_ys=hint_ys)
+
     if cod_cal is not None:
         cod_xs, cod_ys, cod_r = cod_cal
         digitos = []
