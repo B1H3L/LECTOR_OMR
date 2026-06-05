@@ -384,6 +384,10 @@ def calibrar_preview():
             for sxs in secs_r
             for cx in sxs
         ]
+        bloques_pts = [
+            [[cx, ry] for ry in ys_r for cx in sxs]
+            for sxs in secs_r
+        ]
         # Codigo: deteccion real
         pts_p = omr._puntos_referencia(secs_p, ys_p)
         pts_r = omr._puntos_referencia(secs_r, ys_r)
@@ -404,6 +408,10 @@ def calibrar_preview():
             for ry in ys_p
             for sxs in secs_p
             for cx in sxs
+        ]
+        bloques_pts = [
+            [[cx, ry] for ry in ys_p for cx in sxs]
+            for sxs in secs_p
         ]
         puntos_codigo = [
             [cx, cy]
@@ -429,6 +437,7 @@ def calibrar_preview():
         "deteccion": deteccion,
         "grilla": {
             "respuestas": puntos_respuestas,
+            "bloques": bloques_pts,
             "codigo": puntos_codigo
         },
         "conversion_id": conv_id
@@ -474,24 +483,43 @@ def calibrar_debug():
     if img.shape[:2] != (h_tmpl, w_tmpl):
         img = cv2.resize(img, (w_tmpl, h_tmpl), interpolation=cv2.INTER_AREA)
 
-    if calib is not None:
+    if calib is not None and "bloques" in calib:
+        bloques = calib["bloques"]
+        secs_r, ys_r_list = [], []
+        all_ox = []
+        for i, sec_p in enumerate(secs_p):
+            bl = bloques[i] if i < len(bloques) else None
+            if bl is not None:
+                ox_i = float(bl.get("offset_x", 0))
+                oy_i = float(bl.get("offset_y", 0))
+                secs_r.append([round(cx + ox_i) for cx in sec_p])
+                ys_r_list.append([round(y + oy_i) for y in ys_p])
+                all_ox.append(ox_i)
+            else:
+                secs_r.append(sec_p)
+                ys_r_list.append(ys_p)
+                all_ox.append(0.0)
+        med_ox = float(np.median(all_ox)) if all_ox else 0.0
+        cod_xs = [round(x + med_ox) for x in omr.CODIGO_XS_PLANTILLA]
+        cod_ys = omr.CODIGO_YS_PLANTILLA
+    elif calib is not None:
         ox = float(calib.get("offset_x", 0))
         oy = float(calib.get("offset_y", 0))
-        secs_r = [[round(cx + ox) for cx in sec] for sec in secs_p]
-        ys_r   = [round(y  + oy) for y  in ys_p]
-        cod_xs = [round(x + ox) for x in omr.CODIGO_XS_PLANTILLA]
-        cod_ys = [round(y + oy) for y in omr.CODIGO_YS_PLANTILLA]
+        secs_r    = [[round(cx + ox) for cx in sec] for sec in secs_p]
+        ys_r_list = [[round(y + oy) for y in ys_p]] * len(secs_p)
+        cod_xs    = [round(x + ox) for x in omr.CODIGO_XS_PLANTILLA]
+        cod_ys    = [round(y + oy) for y in omr.CODIGO_YS_PLANTILLA]
     else:
-        secs_r = secs_p
-        ys_r   = ys_p
-        cod_xs = omr.CODIGO_XS_PLANTILLA
-        cod_ys = omr.CODIGO_YS_PLANTILLA
+        secs_r    = secs_p
+        ys_r_list = [ys_p] * len(secs_p)
+        cod_xs    = omr.CODIGO_XS_PLANTILLA
+        cod_ys    = omr.CODIGO_YS_PLANTILLA
 
     anotada = img.copy()
 
     # Burbujas de respuestas — verde, numeradas cada 5 filas
-    for ri, ry in enumerate(ys_r):
-        for si, sxs in enumerate(secs_r):
+    for si, (sxs, ys_r_sec) in enumerate(zip(secs_r, ys_r_list)):
+        for ri, ry in enumerate(ys_r_sec):
             for cx in sxs:
                 cv2.circle(anotada, (cx, ry), 8, (0, 220, 0), 1)
             if ri % 5 == 0:
@@ -508,6 +536,167 @@ def calibrar_debug():
     encoded = base64.b64encode(buf.tobytes()).decode()
     h, w = anotada.shape[:2]
     return jsonify({"ok": True, "imagen": encoded, "mime": "image/png", "ancho": w, "alto": h})
+
+
+@app.post("/diagnostico")
+def diagnostico():
+    """Procesa una imagen y devuelve los scores crudos de cada burbuja para depuración.
+    Campos: archivo (imagen o PDF pág 1) + calibracion (JSON opcional)."""
+    archivo = request.files.get("archivo") or request.files.get("imagen")
+    if archivo is None:
+        return jsonify({"ok": False, "error": "Falta el archivo"}), 400
+
+    nombre = archivo.filename or "sin_nombre"
+    ext = Path(nombre).suffix.lower()
+    datos = archivo.read()
+
+    if not datos:
+        return jsonify({"ok": False, "error": "Archivo vacío"}), 400
+
+    if ext in EXTENSIONES_PDF:
+        try:
+            imagenes = pdf_utils.pdf_a_imagenes(datos, max_pages=1)
+        except Exception as e:
+            return jsonify({"ok": False, "error": f"Error PDF: {e}"}), 400
+        if not imagenes:
+            return jsonify({"ok": False, "error": "PDF sin páginas"}), 400
+        img = imagenes[0]
+    elif ext in EXTENSIONES_PERMITIDAS:
+        arr = np.frombuffer(datos, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if img is None:
+            return jsonify({"ok": False, "error": "No se pudo decodificar la imagen"}), 400
+    else:
+        return jsonify({"ok": False, "error": f"Tipo no soportado: '{ext}'"}), 400
+
+    calib = _leer_calib_request()
+    plantilla_gray, secs_p, ys_p = _plantilla
+
+    img = omr._redim(img)
+    if calib is not None:
+        h_t, w_t = plantilla_gray.shape[:2]
+        if img.shape[:2] != (h_t, w_t):
+            img = cv2.resize(img, (w_t, h_t), interpolation=cv2.INTER_AREA)
+
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    thresh_resp = cv2.adaptiveThreshold(
+        gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 35, 10)
+
+    # Resolver posiciones y marcas igual que process()
+    if calib is not None and "bloques" in calib:
+        bloques_raw = calib["bloques"]
+        n = len(secs_p)
+        cal_auto = None
+        if any((bloques_raw[i] if i < len(bloques_raw) else None) is None for i in range(n)):
+            cal_auto = omr._calibrar_grid(img, thresh_resp)
+        secs_r, ys_r_list = [], []
+        for i, sec_p in enumerate(secs_p):
+            bl = bloques_raw[i] if i < len(bloques_raw) else None
+            if bl is not None:
+                ox_i = float(bl.get("offset_x", 0))
+                oy_i = float(bl.get("offset_y", 0))
+                secs_r.append([round(cx + ox_i) for cx in sec_p])
+                ys_r_list.append([round(y + oy_i) for y in ys_p])
+            elif cal_auto is not None:
+                sa, ya, _ = cal_auto
+                secs_r.append(sa[i] if i < len(sa) else sec_p)
+                ys_r_list.append(ya)
+            else:
+                secs_r.append(sec_p)
+                ys_r_list.append(list(ys_p))
+        # marcas por bloque
+        h_img, w_img = gray.shape
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        M_auto = None
+        if cal_auto is not None:
+            sa, ya, _ = cal_auto
+            pts_p = omr._puntos_referencia(secs_p, ys_p)
+            pts_r = omr._puntos_referencia(sa, ya)
+            M_auto = cv2.getAffineTransform(pts_p, pts_r)
+        marcas_list = []
+        for i in range(n):
+            bl = bloques_raw[i] if i < len(bloques_raw) else None
+            if bl is not None:
+                M_i = np.float32([[1, 0, float(bl.get("offset_x", 0))],
+                                   [0, 1, float(bl.get("offset_y", 0))]])
+            elif M_auto is not None:
+                M_i = M_auto
+            else:
+                M_i = np.float32([[1, 0, 0], [0, 1, 0]])
+            pa = cv2.warpAffine(plantilla_gray, M_i, (w_img, h_img),
+                                flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            diff = cv2.subtract(pa, gray)
+            _, marc = cv2.threshold(diff, 40, 255, cv2.THRESH_BINARY)
+            marcas_list.append(cv2.morphologyEx(marc, cv2.MORPH_OPEN, kernel))
+        avg_r = 8
+    elif calib is not None:
+        ox = float(calib.get("offset_x", 0))
+        oy = float(calib.get("offset_y", 0))
+        secs_r    = [[round(cx + ox) for cx in sec] for sec in secs_p]
+        ys_r_list = [[round(y + oy) for y in ys_p]] * len(secs_p)
+        M = np.float32([[1, 0, ox], [0, 1, oy]])
+        h_img, w_img = gray.shape
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        pa = cv2.warpAffine(plantilla_gray, M, (w_img, h_img),
+                            flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        diff = cv2.subtract(pa, gray)
+        _, marc = cv2.threshold(diff, 40, 255, cv2.THRESH_BINARY)
+        marcas_list = [cv2.morphologyEx(marc, cv2.MORPH_OPEN, kernel)] * len(secs_p)
+        avg_r = 8
+    else:
+        cal = omr._calibrar_grid(img, thresh_resp)
+        if cal is None:
+            return jsonify({"ok": False, "error": "No se pudo calibrar el grid"}), 400
+        secs_r, ys_r, avg_r = cal
+        ys_r_list = [ys_r] * len(secs_p)
+        pts_p = omr._puntos_referencia(secs_p, ys_p)
+        pts_r = omr._puntos_referencia(secs_r, ys_r)
+        M = cv2.getAffineTransform(pts_p, pts_r)
+        h_img, w_img = gray.shape
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        pa = cv2.warpAffine(plantilla_gray, M, (w_img, h_img),
+                            flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        diff = cv2.subtract(pa, gray)
+        _, marc = cv2.threshold(diff, 40, 255, cv2.THRESH_BINARY)
+        marcas_list = [cv2.morphologyEx(marc, cv2.MORPH_OPEN, kernel)] * len(secs_p)
+
+    # Calcular scores por pregunta
+    preguntas = []
+    for si, (sxs, ys_r) in enumerate(zip(secs_r, ys_r_list)):
+        marcas = marcas_list[si]
+        for ri, ry in enumerate(ys_r):
+            q = si * omr.N_FILAS + ri + 1
+            scores = []
+            for cx in sxs:
+                mask = np.zeros(marcas.shape, np.uint8)
+                cv2.circle(mask, (cx, ry), max(avg_r, 4), 255, -1)
+                filled = cv2.countNonZero(cv2.bitwise_and(marcas, marcas, mask=mask))
+                total  = cv2.countNonZero(mask)
+                scores.append(round(filled / total, 4) if total else 0.0)
+            mejor_oi = int(np.argmax(scores))
+            top    = scores[mejor_oi]
+            seg    = sorted(scores, reverse=True)[1]
+            ok_det = top >= omr.DIFF_THR and (top - seg) >= omr.DIFF_DELTA
+            preguntas.append({
+                "q": q, "bloque": si,
+                "scores": scores,
+                "top": round(top, 4), "top_opcion": omr.OPTIONS[mejor_oi],
+                "segundo": round(seg, 4),
+                "delta": round(top - seg, 4),
+                "detectado": ok_det,
+                "respuesta": omr.OPTIONS[mejor_oi] if ok_det else None
+            })
+
+    nulas   = sum(1 for p in preguntas if not p["detectado"])
+    marcadas = len(preguntas) - nulas
+    return jsonify({
+        "ok": True,
+        "total": len(preguntas),
+        "marcadas": marcadas,
+        "nulas": nulas,
+        "thr": {"DIFF_THR": omr.DIFF_THR, "DIFF_DELTA": omr.DIFF_DELTA},
+        "preguntas": preguntas
+    })
 
 
 @app.post("/procesar")

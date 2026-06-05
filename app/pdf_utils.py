@@ -39,17 +39,11 @@ def pdf_a_imagenes(datos: bytes, escala=None, max_pages=None) -> list:
                 bgr = arr[:, :, ::-1].copy()
 
             if escala is None:
-                PAD = 30
-                ancho_interno = ANCHO_OBJ - 2 * PAD
                 h, w = bgr.shape[:2]
-                alto_interno = round(h * ancho_interno / w)
+                nuevo_alto = round(h * ANCHO_OBJ / w)
                 bgr = cv2.resize(
-                    bgr, (ancho_interno, alto_interno),
+                    bgr, (ANCHO_OBJ, nuevo_alto),
                     interpolation=cv2.INTER_AREA,
-                )
-                bgr = cv2.copyMakeBorder(
-                    bgr, PAD, PAD, PAD, PAD,
-                    cv2.BORDER_CONSTANT, value=(255, 255, 255),
                 )
 
             imagenes.append(bgr)

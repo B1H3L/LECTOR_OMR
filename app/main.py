@@ -339,6 +339,111 @@ def _verificar_orientacion(img_gray, plantilla_gray):
 
 # ---------- proceso principal ----------
 
+def _process_bloques(img, gray, thresh_resp, plantilla_gray, secs_p, ys_p, calib):
+    """Calibración por bloques: cada sección tiene su propio offset_x/offset_y."""
+    n = len(secs_p)
+    bloques = calib["bloques"]
+
+    # Auto-detección para los bloques con null
+    cal_auto = None
+    if any((bloques[i] if i < len(bloques) else None) is None for i in range(n)):
+        cal_auto = _calibrar_grid(img, thresh_resp)
+
+    # Construir secs_r y ys_r por bloque
+    secs_r, ys_r_list = [], []
+    for i, sec_p in enumerate(secs_p):
+        bl = bloques[i] if i < len(bloques) else None
+        if bl is not None:
+            ox_i = float(bl.get("offset_x", 0))
+            oy_i = float(bl.get("offset_y", 0))
+            secs_r.append([round(cx + ox_i) for cx in sec_p])
+            ys_r_list.append([round(y + oy_i) for y in ys_p])
+        elif cal_auto is not None:
+            sa, ya, _ = cal_auto
+            secs_r.append(sa[i] if i < len(sa) else sec_p)
+            ys_r_list.append(ya)
+        else:
+            secs_r.append(sec_p)
+            ys_r_list.append(list(ys_p))
+
+    h_img, w_img = gray.shape
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+
+    # marcas por bloque: cada uno usa su propio M para la diferencia template-scan
+    marcas_list = []
+    M_auto = None
+    if cal_auto is not None:
+        sa, ya, _ = cal_auto
+        pts_p = _puntos_referencia(secs_p, ys_p)
+        pts_r = _puntos_referencia(sa, ya)
+        M_auto = cv2.getAffineTransform(pts_p, pts_r)
+
+    for i in range(n):
+        bl = bloques[i] if i < len(bloques) else None
+        if bl is not None:
+            M_i = np.float32([[1, 0, float(bl.get("offset_x", 0))],
+                               [0, 1, float(bl.get("offset_y", 0))]])
+        elif M_auto is not None:
+            M_i = M_auto
+        else:
+            M_i = np.float32([[1, 0, 0], [0, 1, 0]])
+        pa = cv2.warpAffine(plantilla_gray, M_i, (w_img, h_img),
+                            flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        diff = cv2.subtract(pa, gray)
+        _, marc = cv2.threshold(diff, 40, 255, cv2.THRESH_BINARY)
+        marcas_list.append(cv2.morphologyEx(marc, cv2.MORPH_OPEN, kernel))
+
+    avg_r = 8
+    answers = {}
+    for si, (sxs, ys_r) in enumerate(zip(secs_r, ys_r_list)):
+        marcas = marcas_list[si]
+        for ri, ry in enumerate(ys_r):
+            q = si * N_FILAS + ri + 1
+            scores = []
+            for cx in sxs:
+                mask = np.zeros(marcas.shape, np.uint8)
+                cv2.circle(mask, (cx, ry), max(avg_r, 4), 255, -1)
+                filled = cv2.countNonZero(cv2.bitwise_and(marcas, marcas, mask=mask))
+                total  = cv2.countNonZero(mask)
+                scores.append(filled / total if total else 0.0)
+            mejor_oi = int(np.argmax(scores))
+            top      = scores[mejor_oi]
+            segundo  = sorted(scores, reverse=True)[1]
+            if top >= DIFF_THR and (top - segundo) >= DIFF_DELTA:
+                answers[q] = OPTIONS[mejor_oi]
+            else:
+                answers[q] = None
+
+    # CODIGO: offset = mediana de los bloques definidos, marcas del bloque 0
+    raw_ox = [float(bloques[i].get("offset_x", 0)) if isinstance(bloques[i] if i < len(bloques) else None, dict) else 0.0
+              for i in range(n)]
+    raw_oy = [float(bloques[i].get("offset_y", 0)) if isinstance(bloques[i] if i < len(bloques) else None, dict) else 0.0
+              for i in range(n)]
+    cod_ox = float(np.median(raw_ox))
+    cod_oy = float(np.median(raw_oy))
+    cod_xs  = [round(x + cod_ox) for x in CODIGO_XS_PLANTILLA]
+    cod_ys  = [round(y + cod_oy) for y in CODIGO_YS_PLANTILLA]
+    cod_cal = (cod_xs, cod_ys, 8)
+    marcas_cod = marcas_list[0]
+
+    digitos = []
+    for cx in cod_xs:
+        scores_d = []
+        for cy in cod_ys:
+            mask = np.zeros(marcas_cod.shape, np.uint8)
+            cv2.circle(mask, (cx, cy), max(8, 4), 255, -1)
+            filled = cv2.countNonZero(cv2.bitwise_and(marcas_cod, marcas_cod, mask=mask))
+            total  = cv2.countNonZero(mask)
+            scores_d.append(filled / total if total else 0.0)
+        mejor_ri = int(np.argmax(scores_d))
+        top_d    = scores_d[mejor_ri]
+        seg_d    = sorted(scores_d, reverse=True)[1]
+        digitos.append(str(mejor_ri) if top_d >= DIFF_THR and (top_d - seg_d) >= DIFF_DELTA else None)
+    codigo = "".join(d if d is not None else "?" for d in digitos)
+
+    return {k: answers[k] for k in sorted(answers)}, codigo
+
+
 def process(img, plantilla_info, calib=None):
     """plantilla_info = (plantilla_gray, secs_p, ys_p).
     calib = {"offset_x": float, "offset_y": float} — desplazamiento en px del scan vs plantilla.
@@ -348,6 +453,18 @@ def process(img, plantilla_info, calib=None):
     img = _redim(img)
 
     # Solo forzar dimensiones exactas de la plantilla cuando viene calibración manual
+    if calib is not None and "bloques" in calib:
+        h_tmpl, w_tmpl = plantilla_gray.shape[:2]
+        if img.shape[:2] != (h_tmpl, w_tmpl):
+            img = cv2.resize(img, (w_tmpl, h_tmpl), interpolation=cv2.INTER_AREA)
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        angulo = _verificar_orientacion(gray, plantilla_gray)
+        if angulo != 0:
+            raise OrientacionErronea(angulo)
+        thresh_resp = cv2.adaptiveThreshold(
+            gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 35, 10)
+        return _process_bloques(img, gray, thresh_resp, plantilla_gray, secs_p, ys_p, calib)
+
     if calib is not None:
         h_tmpl, w_tmpl = plantilla_gray.shape[:2]
         if img.shape[:2] != (h_tmpl, w_tmpl):
