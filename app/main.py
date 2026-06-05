@@ -17,9 +17,10 @@ class OrientacionErronea(Exception):
 ANCHO_OBJ      = 1584     # ancho al que se normalizan todas las imagenes
 N_FILAS        = 30
 OPTIONS        = "12345"
-DIFF_THR       = 0.20     # fraccion minima de pixeles "marca" en la burbuja
+DIFF_THR       = 0.22     # fraccion minima de pixeles "marca" en la burbuja
 DIFF_DELTA     = 0.10     # diferencia minima entre top1 y top2
 HEADER_FILL_THR = 0.43    # para descartar filas no-respuesta del grid
+AVG_R          = 6        # radio de lectura de burbujas (px en imagen 1584px)
 
 
 # ---------- utilidades comunes ----------
@@ -84,6 +85,27 @@ def _puntos_referencia(secs, ys_grid):
         [secs[0][0],  ys_grid[-1]],
     ])
 
+def _estimar_afin(secs_p, ys_p, secs_r, ys_r):
+    """Affine template→scan usando 4 bloques × 5 cols × 2 filas (40 pts, RANSAC).
+    Reduce error acumulativo en B3 vs getAffineTransform(3 pts)."""
+    n = min(len(secs_p), len(secs_r))
+    src, dst = [], []
+    for ri in [0, len(ys_p) - 1]:
+        yp = ys_p[ri]
+        yr = ys_r[min(ri, len(ys_r) - 1)]
+        for bi in range(n):
+            nc = min(len(secs_p[bi]), len(secs_r[bi]))
+            for ci in range(nc):
+                src.append([secs_p[bi][ci], yp])
+                dst.append([secs_r[bi][ci], yr])
+    M, _ = cv2.estimateAffine2D(np.float32(src), np.float32(dst),
+                                method=cv2.RANSAC, ransacReprojThreshold=5.0)
+    if M is None:
+        pts_p = _puntos_referencia(secs_p, ys_p)
+        pts_r = _puntos_referencia(secs_r, ys_r)
+        M = cv2.getAffineTransform(pts_p, pts_r)
+    return M
+
 
 # def _alinear_plantilla_a_respuesta(plantilla_gray, pts_plantilla,
 #                                    pts_respuesta, shape_destino):
@@ -94,6 +116,16 @@ def _puntos_referencia(secs, ys_grid):
 #         flags=cv2.INTER_LINEAR,
 #         borderMode=cv2.BORDER_REPLICATE
 #     )
+
+
+# ---------- preprocesamiento del scan ----------
+
+_clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
+
+def _normalizar_scan(gray):
+    """CLAHE: normaliza contraste local del scan.
+    Hace que marcas débiles (ej. JPEG lovepdf) produzcan diff más fuerte."""
+    return _clahe.apply(gray)
 
 
 # ---------- calibracion de grid ----------
@@ -175,6 +207,34 @@ def _calibrar_grid(img_color, thresh):
     y0   = ys_d[0]
     ys_grid = [round(y0 + i * sp) for i in range(N_FILAS)]
     return secs, ys_grid, avg_r
+
+
+def _validar_grid(secs_r, ys_r, secs_p, ys_p):
+    """Corrige errores comunes de _calibrar_grid:
+    - Filas extra detectadas encima del area de respuestas (Y inicio muy alto)
+    - Posicion incorrecta de Bloque 0 en X (usa B1..Bn como referencia confiable)
+    """
+    n = len(secs_p)
+    if len(secs_r) != n or len(ys_r) < 5:
+        return secs_r, ys_r
+
+    # 1. Corregir Y: si hay filas extra arriba del area de respuestas
+    step_r = float(np.median([ys_r[i + 1] - ys_r[i] for i in range(min(5, len(ys_r) - 1))]))
+    if step_r > 0:
+        idx0 = min(range(len(ys_r)), key=lambda k: abs(ys_r[k] - ys_p[0]))
+        if idx0 > 0 and abs(ys_r[idx0] - ys_p[0]) <= step_r:
+            ys_r = [round(ys_r[idx0] + i * step_r) for i in range(N_FILAS)]
+
+    # 2. Corregir B0 X: usar offset uniforme de B1..Bn (mas confiables)
+    x_offsets = [secs_r[i][0] - secs_p[i][0] for i in range(n)]
+    uniform_ox = float(np.median(x_offsets[1:]))
+    expected_b0 = round(secs_p[0][0] + uniform_ox)
+    if abs(secs_r[0][0] - expected_b0) > 12:
+        b_step = round(float(np.median([secs_r[1][j + 1] - secs_r[1][j] for j in range(4)])))
+        secs_r = [secs_r[0]] + secs_r[1:]
+        secs_r[0] = [expected_b0 + j * b_step for j in range(5)]
+
+    return secs_r, ys_r
 
 
 # ---------- deteccion grid CODIGO ----------
@@ -340,60 +400,56 @@ def _verificar_orientacion(img_gray, plantilla_gray):
 # ---------- proceso principal ----------
 
 def _process_bloques(img, gray, thresh_resp, plantilla_gray, secs_p, ys_p, calib):
-    """Calibración por bloques: cada sección tiene su propio offset_x/offset_y."""
+    """Calibración por bloques: cada sección tiene su propio offset_x/offset_y.
+    La auto-detección siempre se ejecuta como base; el offset del usuario es fine-tuning
+    encima de las posiciones auto-detectadas, no del template."""
     n = len(secs_p)
     bloques = calib["bloques"]
 
-    # Auto-detección para los bloques con null
-    cal_auto = None
-    if any((bloques[i] if i < len(bloques) else None) is None for i in range(n)):
-        cal_auto = _calibrar_grid(img, thresh_resp)
+    # Auto-detección SIEMPRE: es la base más precisa. El offset del usuario
+    # es relativo a lo que vio en la UI (posiciones auto-detectadas), no al template.
+    cal_auto = _calibrar_grid(img, thresh_resp)
+    if cal_auto is not None:
+        sa, ya, ra = cal_auto
+        sa, ya = _validar_grid(sa, ya, secs_p, ys_p)
+        cal_auto = (sa, ya, ra)
 
-    # Construir secs_r y ys_r por bloque
+    # Base: auto-detectado si disponible, plantilla como fallback
+    if cal_auto is not None:
+        base_secs, base_ys = cal_auto[0], cal_auto[1]
+        M_auto = _estimar_afin(secs_p, ys_p, base_secs, base_ys)
+    else:
+        base_secs, base_ys = list(secs_p), list(ys_p)
+        M_auto = np.float32([[1, 0, 0], [0, 1, 0]])
+
+    # Construir secs_r y ys_r: auto-detectado + offset fino del usuario
     secs_r, ys_r_list = [], []
-    for i, sec_p in enumerate(secs_p):
+    for i, base_sec in enumerate(base_secs):
         bl = bloques[i] if i < len(bloques) else None
-        if bl is not None:
-            ox_i = float(bl.get("offset_x", 0))
-            oy_i = float(bl.get("offset_y", 0))
-            secs_r.append([round(cx + ox_i) for cx in sec_p])
-            ys_r_list.append([round(y + oy_i) for y in ys_p])
-        elif cal_auto is not None:
-            sa, ya, _ = cal_auto
-            secs_r.append(sa[i] if i < len(sa) else sec_p)
-            ys_r_list.append(ya)
-        else:
-            secs_r.append(sec_p)
-            ys_r_list.append(list(ys_p))
+        ox_i = float(bl.get("offset_x", 0)) if isinstance(bl, dict) else 0.0
+        oy_i = float(bl.get("offset_y", 0)) if isinstance(bl, dict) else 0.0
+        secs_r.append([round(cx + ox_i) for cx in base_sec])
+        ys_r_list.append([round(y + oy_i) for y in base_ys])
 
     h_img, w_img = gray.shape
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
 
-    # marcas por bloque: cada uno usa su propio M para la diferencia template-scan
+    # Marcas por bloque: M_auto como base + offset fino por bloque
     marcas_list = []
-    M_auto = None
-    if cal_auto is not None:
-        sa, ya, _ = cal_auto
-        pts_p = _puntos_referencia(secs_p, ys_p)
-        pts_r = _puntos_referencia(sa, ya)
-        M_auto = cv2.getAffineTransform(pts_p, pts_r)
-
     for i in range(n):
         bl = bloques[i] if i < len(bloques) else None
-        if bl is not None:
-            M_i = np.float32([[1, 0, float(bl.get("offset_x", 0))],
-                               [0, 1, float(bl.get("offset_y", 0))]])
-        elif M_auto is not None:
-            M_i = M_auto
-        else:
-            M_i = np.float32([[1, 0, 0], [0, 1, 0]])
+        ox_i = float(bl.get("offset_x", 0)) if isinstance(bl, dict) else 0.0
+        oy_i = float(bl.get("offset_y", 0)) if isinstance(bl, dict) else 0.0
+        M_i = M_auto.copy()
+        M_i[0, 2] += ox_i
+        M_i[1, 2] += oy_i
         pa = cv2.warpAffine(plantilla_gray, M_i, (w_img, h_img),
                             flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         diff = cv2.subtract(pa, gray)
         _, marc = cv2.threshold(diff, 40, 255, cv2.THRESH_BINARY)
         marcas_list.append(cv2.morphologyEx(marc, cv2.MORPH_OPEN, kernel))
 
-    avg_r = 8
+    avg_r = AVG_R
     answers = {}
     for si, (sxs, ys_r) in enumerate(zip(secs_r, ys_r_list)):
         marcas = marcas_list[si]
@@ -414,16 +470,16 @@ def _process_bloques(img, gray, thresh_resp, plantilla_gray, secs_p, ys_p, calib
             else:
                 answers[q] = None
 
-    # CODIGO: offset = mediana de los bloques definidos, marcas del bloque 0
-    raw_ox = [float(bloques[i].get("offset_x", 0)) if isinstance(bloques[i] if i < len(bloques) else None, dict) else 0.0
-              for i in range(n)]
-    raw_oy = [float(bloques[i].get("offset_y", 0)) if isinstance(bloques[i] if i < len(bloques) else None, dict) else 0.0
-              for i in range(n)]
-    cod_ox = float(np.median(raw_ox))
-    cod_oy = float(np.median(raw_oy))
-    cod_xs  = [round(x + cod_ox) for x in CODIGO_XS_PLANTILLA]
-    cod_ys  = [round(y + cod_oy) for y in CODIGO_YS_PLANTILLA]
-    cod_cal = (cod_xs, cod_ys, 8)
+    # CODIGO: usar M_auto como base + offset fino propio si existe
+    cod_calib = calib.get("codigo") if isinstance(calib.get("codigo"), dict) else None
+    cod_ox = float(cod_calib.get("offset_x", 0)) if cod_calib is not None else 0.0
+    cod_oy = float(cod_calib.get("offset_y", 0)) if cod_calib is not None else 0.0
+    def _aplicar_M(x, y):
+        return (M_auto[0,0]*x + M_auto[0,1]*y + M_auto[0,2],
+                M_auto[1,0]*x + M_auto[1,1]*y + M_auto[1,2])
+    cod_xs = [round(_aplicar_M(x, CODIGO_YS_PLANTILLA[0])[0] + cod_ox) for x in CODIGO_XS_PLANTILLA]
+    cod_ys = [round(_aplicar_M(CODIGO_XS_PLANTILLA[0], y)[1] + cod_oy) for y in CODIGO_YS_PLANTILLA]
+    cod_cal = (cod_xs, cod_ys, AVG_R)
     marcas_cod = marcas_list[0]
 
     digitos = []
@@ -431,7 +487,7 @@ def _process_bloques(img, gray, thresh_resp, plantilla_gray, secs_p, ys_p, calib
         scores_d = []
         for cy in cod_ys:
             mask = np.zeros(marcas_cod.shape, np.uint8)
-            cv2.circle(mask, (cx, cy), max(8, 4), 255, -1)
+            cv2.circle(mask, (cx, cy), max(AVG_R, 4), 255, -1)
             filled = cv2.countNonZero(cv2.bitwise_and(marcas_cod, marcas_cod, mask=mask))
             total  = cv2.countNonZero(mask)
             scores_d.append(filled / total if total else 0.0)
@@ -454,13 +510,11 @@ def process(img, plantilla_info, calib=None):
 
     # Solo forzar dimensiones exactas de la plantilla cuando viene calibración manual
     if calib is not None and "bloques" in calib:
-        h_tmpl, w_tmpl = plantilla_gray.shape[:2]
-        if img.shape[:2] != (h_tmpl, w_tmpl):
-            img = cv2.resize(img, (w_tmpl, h_tmpl), interpolation=cv2.INTER_AREA)
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         angulo = _verificar_orientacion(gray, plantilla_gray)
         if angulo != 0:
             raise OrientacionErronea(angulo)
+        gray = _normalizar_scan(gray)
         thresh_resp = cv2.adaptiveThreshold(
             gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 35, 10)
         return _process_bloques(img, gray, thresh_resp, plantilla_gray, secs_p, ys_p, calib)
@@ -477,6 +531,8 @@ def process(img, plantilla_info, calib=None):
     if angulo != 0:
         raise OrientacionErronea(angulo)
 
+    gray = _normalizar_scan(gray)
+
     thresh_resp = cv2.adaptiveThreshold(
         gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
         cv2.THRESH_BINARY_INV, 35, 10
@@ -487,18 +543,18 @@ def process(img, plantilla_info, calib=None):
         oy = float(calib.get("offset_y", 0))
         secs_r = [[round(cx + ox) for cx in sec] for sec in secs_p]
         ys_r   = [round(y  + oy) for y  in ys_p]
-        avg_r  = 8
+        avg_r  = AVG_R
         M      = np.float32([[1, 0, ox], [0, 1, oy]])
     else:
         # Calibrar grid de la respuesta sobre su propio thresh.
         cal = _calibrar_grid(img, thresh_resp)
         if cal is None:
             return {}, None
-        secs_r, ys_r, avg_r = cal
+        secs_r, ys_r, _ = cal
+        secs_r, ys_r = _validar_grid(secs_r, ys_r, secs_p, ys_p)
+        avg_r = AVG_R
 
-        pts_p = _puntos_referencia(secs_p, ys_p)
-        pts_r = _puntos_referencia(secs_r, ys_r)
-        M = cv2.getAffineTransform(pts_p, pts_r)
+        M = _estimar_afin(secs_p, ys_p, secs_r, ys_r)
 
     h_img, w_img = gray.shape
     plantilla_alineada = cv2.warpAffine(
@@ -536,8 +592,14 @@ def process(img, plantilla_info, calib=None):
 
     # Leer CODIGO
     if calib is not None:
-        cod_xs  = [round(x + ox) for x in CODIGO_XS_PLANTILLA]
-        cod_ys  = [round(y + oy) for y in CODIGO_YS_PLANTILLA]
+        cod_calib = calib.get("codigo") if isinstance(calib.get("codigo"), dict) else None
+        if cod_calib is not None:
+            c_ox = float(cod_calib.get("offset_x", 0))
+            c_oy = float(cod_calib.get("offset_y", 0))
+        else:
+            c_ox, c_oy = ox, oy
+        cod_xs  = [round(x + c_ox) for x in CODIGO_XS_PLANTILLA]
+        cod_ys  = [round(y + c_oy) for y in CODIGO_YS_PLANTILLA]
         cod_cal = (cod_xs, cod_ys, 8)
     else:
         def _aplicar_M(x, y):

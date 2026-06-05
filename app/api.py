@@ -375,6 +375,10 @@ def calibrar_preview():
         cv2.THRESH_BINARY_INV, 35, 10
     )
     cal = omr._calibrar_grid(img, thresh)
+    if cal is not None:
+        _sr, _yr, _ = cal
+        _sr, _yr = omr._validar_grid(_sr, _yr, secs_p, ys_p)
+        cal = (_sr, _yr, _)
 
     if cal is not None:
         secs_r, ys_r, _ = cal
@@ -389,9 +393,7 @@ def calibrar_preview():
             for sxs in secs_r
         ]
         # Codigo: deteccion real
-        pts_p = omr._puntos_referencia(secs_p, ys_p)
-        pts_r = omr._puntos_referencia(secs_r, ys_r)
-        M = cv2.getAffineTransform(pts_p, pts_r)
+        M = omr._estimar_afin(secs_p, ys_p, secs_r, ys_r)
         hint_ys = [M[1,0]*omr.CODIGO_XS_PLANTILLA[0] + M[1,1]*y + M[1,2]
                    for y in omr.CODIGO_YS_PLANTILLA]
         cod_cal = omr._detectar_codigo_grid(img, hint_ys=hint_ys)
@@ -438,7 +440,8 @@ def calibrar_preview():
         "grilla": {
             "respuestas": puntos_respuestas,
             "bloques": bloques_pts,
-            "codigo": puntos_codigo
+            "codigo": puntos_codigo,
+            "radio": omr.AVG_R
         },
         "conversion_id": conv_id
     })
@@ -486,7 +489,7 @@ def calibrar_debug():
     if calib is not None and "bloques" in calib:
         bloques = calib["bloques"]
         secs_r, ys_r_list = [], []
-        all_ox = []
+        all_ox, all_oy = [], []
         for i, sec_p in enumerate(secs_p):
             bl = bloques[i] if i < len(bloques) else None
             if bl is not None:
@@ -495,20 +498,34 @@ def calibrar_debug():
                 secs_r.append([round(cx + ox_i) for cx in sec_p])
                 ys_r_list.append([round(y + oy_i) for y in ys_p])
                 all_ox.append(ox_i)
+                all_oy.append(oy_i)
             else:
                 secs_r.append(sec_p)
                 ys_r_list.append(ys_p)
                 all_ox.append(0.0)
-        med_ox = float(np.median(all_ox)) if all_ox else 0.0
-        cod_xs = [round(x + med_ox) for x in omr.CODIGO_XS_PLANTILLA]
-        cod_ys = omr.CODIGO_YS_PLANTILLA
+                all_oy.append(0.0)
+        cod_calib = calib.get("codigo") if isinstance(calib.get("codigo"), dict) else None
+        if cod_calib is not None:
+            c_ox = float(cod_calib.get("offset_x", 0))
+            c_oy = float(cod_calib.get("offset_y", 0))
+        else:
+            c_ox = float(np.median(all_ox)) if all_ox else 0.0
+            c_oy = float(np.median(all_oy)) if all_oy else 0.0
+        cod_xs = [round(x + c_ox) for x in omr.CODIGO_XS_PLANTILLA]
+        cod_ys = [round(y + c_oy) for y in omr.CODIGO_YS_PLANTILLA]
     elif calib is not None:
         ox = float(calib.get("offset_x", 0))
         oy = float(calib.get("offset_y", 0))
         secs_r    = [[round(cx + ox) for cx in sec] for sec in secs_p]
         ys_r_list = [[round(y + oy) for y in ys_p]] * len(secs_p)
-        cod_xs    = [round(x + ox) for x in omr.CODIGO_XS_PLANTILLA]
-        cod_ys    = [round(y + oy) for y in omr.CODIGO_YS_PLANTILLA]
+        cod_calib = calib.get("codigo") if isinstance(calib.get("codigo"), dict) else None
+        if cod_calib is not None:
+            c_ox = float(cod_calib.get("offset_x", 0))
+            c_oy = float(cod_calib.get("offset_y", 0))
+        else:
+            c_ox, c_oy = ox, oy
+        cod_xs = [round(x + c_ox) for x in omr.CODIGO_XS_PLANTILLA]
+        cod_ys = [round(y + c_oy) for y in omr.CODIGO_YS_PLANTILLA]
     else:
         secs_r    = secs_p
         ys_r_list = [ys_p] * len(secs_p)
@@ -573,12 +590,13 @@ def diagnostico():
     plantilla_gray, secs_p, ys_p = _plantilla
 
     img = omr._redim(img)
-    if calib is not None:
+    if calib is not None and "bloques" not in calib:
         h_t, w_t = plantilla_gray.shape[:2]
         if img.shape[:2] != (h_t, w_t):
             img = cv2.resize(img, (w_t, h_t), interpolation=cv2.INTER_AREA)
 
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    gray = omr._normalizar_scan(gray)
     thresh_resp = cv2.adaptiveThreshold(
         gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 35, 10)
 
@@ -586,49 +604,40 @@ def diagnostico():
     if calib is not None and "bloques" in calib:
         bloques_raw = calib["bloques"]
         n = len(secs_p)
-        cal_auto = None
-        if any((bloques_raw[i] if i < len(bloques_raw) else None) is None for i in range(n)):
-            cal_auto = omr._calibrar_grid(img, thresh_resp)
+        # Siempre auto-detectar como base (igual que _process_bloques)
+        cal_auto = omr._calibrar_grid(img, thresh_resp)
+        if cal_auto is not None:
+            _sa, _ya, _ra = cal_auto
+            _sa, _ya = omr._validar_grid(_sa, _ya, secs_p, ys_p)
+            cal_auto = (_sa, _ya, _ra)
+        base_secs = cal_auto[0] if cal_auto is not None else list(secs_p)
+        base_ys   = cal_auto[1] if cal_auto is not None else list(ys_p)
+        M_auto = (omr._estimar_afin(secs_p, ys_p, base_secs, base_ys)
+                  if cal_auto is not None
+                  else np.float32([[1, 0, 0], [0, 1, 0]]))
         secs_r, ys_r_list = [], []
-        for i, sec_p in enumerate(secs_p):
+        for i, base_sec in enumerate(base_secs):
             bl = bloques_raw[i] if i < len(bloques_raw) else None
-            if bl is not None:
-                ox_i = float(bl.get("offset_x", 0))
-                oy_i = float(bl.get("offset_y", 0))
-                secs_r.append([round(cx + ox_i) for cx in sec_p])
-                ys_r_list.append([round(y + oy_i) for y in ys_p])
-            elif cal_auto is not None:
-                sa, ya, _ = cal_auto
-                secs_r.append(sa[i] if i < len(sa) else sec_p)
-                ys_r_list.append(ya)
-            else:
-                secs_r.append(sec_p)
-                ys_r_list.append(list(ys_p))
-        # marcas por bloque
+            ox_i = float(bl.get("offset_x", 0)) if isinstance(bl, dict) else 0.0
+            oy_i = float(bl.get("offset_y", 0)) if isinstance(bl, dict) else 0.0
+            secs_r.append([round(cx + ox_i) for cx in base_sec])
+            ys_r_list.append([round(y + oy_i) for y in base_ys])
         h_img, w_img = gray.shape
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-        M_auto = None
-        if cal_auto is not None:
-            sa, ya, _ = cal_auto
-            pts_p = omr._puntos_referencia(secs_p, ys_p)
-            pts_r = omr._puntos_referencia(sa, ya)
-            M_auto = cv2.getAffineTransform(pts_p, pts_r)
         marcas_list = []
         for i in range(n):
             bl = bloques_raw[i] if i < len(bloques_raw) else None
-            if bl is not None:
-                M_i = np.float32([[1, 0, float(bl.get("offset_x", 0))],
-                                   [0, 1, float(bl.get("offset_y", 0))]])
-            elif M_auto is not None:
-                M_i = M_auto
-            else:
-                M_i = np.float32([[1, 0, 0], [0, 1, 0]])
+            ox_i = float(bl.get("offset_x", 0)) if isinstance(bl, dict) else 0.0
+            oy_i = float(bl.get("offset_y", 0)) if isinstance(bl, dict) else 0.0
+            M_i = M_auto.copy()
+            M_i[0, 2] += ox_i
+            M_i[1, 2] += oy_i
             pa = cv2.warpAffine(plantilla_gray, M_i, (w_img, h_img),
                                 flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
             diff = cv2.subtract(pa, gray)
             _, marc = cv2.threshold(diff, 40, 255, cv2.THRESH_BINARY)
             marcas_list.append(cv2.morphologyEx(marc, cv2.MORPH_OPEN, kernel))
-        avg_r = 8
+        avg_r = omr.AVG_R
     elif calib is not None:
         ox = float(calib.get("offset_x", 0))
         oy = float(calib.get("offset_y", 0))
@@ -642,16 +651,15 @@ def diagnostico():
         diff = cv2.subtract(pa, gray)
         _, marc = cv2.threshold(diff, 40, 255, cv2.THRESH_BINARY)
         marcas_list = [cv2.morphologyEx(marc, cv2.MORPH_OPEN, kernel)] * len(secs_p)
-        avg_r = 8
+        avg_r = omr.AVG_R
     else:
         cal = omr._calibrar_grid(img, thresh_resp)
         if cal is None:
             return jsonify({"ok": False, "error": "No se pudo calibrar el grid"}), 400
         secs_r, ys_r, avg_r = cal
+        secs_r, ys_r = omr._validar_grid(secs_r, ys_r, secs_p, ys_p)
         ys_r_list = [ys_r] * len(secs_p)
-        pts_p = omr._puntos_referencia(secs_p, ys_p)
-        pts_r = omr._puntos_referencia(secs_r, ys_r)
-        M = cv2.getAffineTransform(pts_p, pts_r)
+        M = omr._estimar_afin(secs_p, ys_p, secs_r, ys_r)
         h_img, w_img = gray.shape
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
         pa = cv2.warpAffine(plantilla_gray, M, (w_img, h_img),
