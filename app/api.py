@@ -1,7 +1,6 @@
 import sys
 import argparse
 import base64
-# import io
 import json
 import logging
 import logging.handlers
@@ -94,6 +93,7 @@ except Exception as e:
 EXTENSIONES_PERMITIDAS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"}
 EXTENSIONES_PDF = {".pdf"}
 TAMANO_MAX_BYTES = 20 * 1024 * 1024  # 20 MB
+TAMANO_MAX_BYTES_PDF = 150 * 1024 * 1024  # 150 MB
 MAX_WORKERS = 5
 
 _omr_lock = threading.Lock()
@@ -792,6 +792,101 @@ def _convertir_pdf_bg(conv_id, datos):
                 _conversiones[conv_id].update({"error": str(e), "listo": True})
 
 
+_JPEG_PARAMS = [cv2.IMWRITE_JPEG_QUALITY, 85]
+_ANCHO_PREVIEW = 900  
+
+
+def _correr_job_pdf_imagenes(job_id, datos):
+    """Convierte PDF a JPEG en background sin tocar pdf_utils."""
+    import fitz
+    import tempfile, os
+
+    completadas = [0]
+    completadas_lock = threading.Lock()
+
+    def _set_progress(n, total):
+        with _jobs_lock:
+            job = _jobs.get(job_id)
+            if job is not None:
+                job.update({"fase": "conversion", "pagina_actual": n, "total_paginas": total})
+
+    def _render_lote(ruta_pdf, indices):
+        resultados = {}
+        with fitz.open(ruta_pdf) as d:
+            for idx in indices:
+                pag = d[idx]
+                ancho_pts = pag.rect.width or 612.0
+                esc = _ANCHO_PREVIEW / ancho_pts
+                pix = pag.get_pixmap(matrix=fitz.Matrix(esc, esc), alpha=False)
+                arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+                if pix.n == 1:
+                    bgr = cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR)
+                elif pix.n == 4:
+                    bgr = cv2.cvtColor(arr, cv2.COLOR_RGBA2BGR)
+                else:
+                    bgr = arr[:, :, ::-1].copy()
+                _, buf = cv2.imencode(".jpg", bgr, _JPEG_PARAMS)
+                encoded = base64.b64encode(buf.tobytes()).decode()
+                h, w = bgr.shape[:2]
+                resultados[idx] = {"pagina": idx + 1, "imagen": encoded,
+                                   "mime": "image/jpeg", "ancho": w, "alto": h}
+                with completadas_lock:
+                    completadas[0] += 1
+                    _set_progress(completadas[0], total)
+        return resultados
+
+    tmp = None
+    try:
+        
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as f:
+            f.write(datos)
+            tmp = f.name
+
+        with fitz.open(tmp) as doc:
+            total = len(doc)
+
+        if total == 0:
+            with _jobs_lock:
+                _jobs[job_id].update({"estado": "error", "fin": time.time(),
+                                      "error": "El PDF no contiene páginas"})
+            return
+
+        _set_progress(0, total)
+        paginas = [None] * total
+
+        lotes = [list(range(i, total, MAX_WORKERS)) for i in range(min(MAX_WORKERS, total))]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
+            futuros = [ex.submit(_render_lote, tmp, lote) for lote in lotes]
+            for fut in concurrent.futures.as_completed(futuros):
+                with _jobs_lock:
+                    if _jobs.get(job_id, {}).get("cancelado"):
+                        _jobs[job_id].update({"estado": "cancelado", "fin": time.time()})
+                        return
+                for idx, entry in fut.result().items():
+                    paginas[idx] = entry
+
+        with _jobs_lock:
+            if _jobs.get(job_id, {}).get("cancelado"):
+                _jobs[job_id].update({"estado": "cancelado", "fin": time.time()})
+                return
+            fin = time.time()
+            duracion = fin - _jobs[job_id].get("inicio", fin)
+            _jobs[job_id].update({"estado": "listo", "fin": fin,
+                                   "respuesta": {"ok": True, "total_paginas": total, "paginas": paginas}})
+        log.info("[PDF] job %s listo — %d páginas en %.1fs", job_id[:8], total, duracion)
+    except Exception as e:
+        log.error("Error job pdf_imagenes %s: %s", job_id[:8], e)
+        with _jobs_lock:
+            _jobs[job_id].update({"estado": "error", "fin": time.time(),
+                                  "error": f"Error al convertir PDF: {e}"})
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
 def _correr_job(job_id, pares, calib=None, imagenes_pre_map=None):
     cancel_flag = threading.Event()
     executores = []
@@ -1040,6 +1135,32 @@ def cancelar_job(job_id):
         "job_id": job_id,
         "mensaje": "Cancelación ejecutada. Todo el procesamiento pendiente ha sido abortado.",
     }), 200
+
+
+@app.post("/pdf/imagenes/async")
+def pdf_a_imagenes_async_endpoint():
+    archivo = request.files.get("archivo")
+    if archivo is None:
+        return jsonify({"ok": False, "error": "Falta el campo 'archivo'"}), 400
+
+    nombre = archivo.filename or "sin_nombre"
+    ext = Path(nombre).suffix.lower()
+    if ext not in EXTENSIONES_PDF:
+        return jsonify({"ok": False, "error": f"Solo se aceptan PDFs, recibido: '{ext}'"}), 400
+
+    datos = archivo.read()
+    if not datos:
+        return jsonify({"ok": False, "error": "Archivo vacío"}), 400
+    if len(datos) > TAMANO_MAX_BYTES_PDF:
+        return jsonify({"ok": False, "error": "Archivo demasiado grande (max 150 MB)"}), 400
+
+    _purgar_jobs()
+    job_id = uuid.uuid4().hex
+    with _jobs_lock:
+        _jobs[job_id] = {"estado": "procesando", "inicio": time.time(), "total_archivos": 1}
+    threading.Thread(target=_correr_job_pdf_imagenes, args=(job_id, datos), daemon=True).start()
+
+    return jsonify({"ok": True, "job_id": job_id, "estado": "procesando"}), 202
 
 
 @app.get("/ping")
