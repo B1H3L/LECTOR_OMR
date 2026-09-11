@@ -212,7 +212,7 @@ def _calibrar_grid(img_color, thresh):
 def _validar_grid(secs_r, ys_r, secs_p, ys_p):
     """Corrige errores comunes de _calibrar_grid:
     - Filas extra detectadas encima del area de respuestas (Y inicio muy alto)
-    - Posicion incorrecta de Bloque 0 en X (usa B1..Bn como referencia confiable)
+    - Posicion incorrecta de cualquier bloque en X (usa el resto como referencia confiable)
     """
     n = len(secs_p)
     if len(secs_r) != n or len(ys_r) < 5:
@@ -225,14 +225,20 @@ def _validar_grid(secs_r, ys_r, secs_p, ys_p):
         if idx0 > 0 and abs(ys_r[idx0] - ys_p[0]) <= step_r:
             ys_r = [round(ys_r[idx0] + i * step_r) for i in range(N_FILAS)]
 
-    # 2. Corregir B0 X: usar offset uniforme de B1..Bn (mas confiables)
+    # 2. Corregir cualquier bloque cuyo offset X se aleje de la mediana de los demas
     x_offsets = [secs_r[i][0] - secs_p[i][0] for i in range(n)]
-    uniform_ox = float(np.median(x_offsets[1:]))
-    expected_b0 = round(secs_p[0][0] + uniform_ox)
-    if abs(secs_r[0][0] - expected_b0) > 12:
-        b_step = round(float(np.median([secs_r[1][j + 1] - secs_r[1][j] for j in range(4)])))
-        secs_r = [secs_r[0]] + secs_r[1:]
-        secs_r[0] = [expected_b0 + j * b_step for j in range(5)]
+    secs_r = list(secs_r)
+    for i in range(n):
+        otros = [x_offsets[j] for j in range(n) if j != i]
+        if not otros:
+            continue
+        uniform_ox = float(np.median(otros))
+        expected_bi = round(secs_p[i][0] + uniform_ox)
+        if abs(secs_r[i][0] - expected_bi) > 12:
+            b_steps = [np.median([secs_r[j][k + 1] - secs_r[j][k] for k in range(4)])
+                       for j in range(n) if j != i]
+            b_step = round(float(np.median(b_steps)))
+            secs_r[i] = [expected_bi + j * b_step for j in range(5)]
 
     return secs_r, ys_r
 
