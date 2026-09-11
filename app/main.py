@@ -20,7 +20,7 @@ OPTIONS        = "12345"
 DIFF_THR       = 0.22     # fraccion minima de pixeles "marca" en la burbuja
 DIFF_DELTA     = 0.10     # diferencia minima entre top1 y top2
 HEADER_FILL_THR = 0.43    # para descartar filas no-respuesta del grid
-AVG_R          = 6        # radio de lectura de burbujas (px en imagen 1584px)
+AVG_R          = 5        # radio de lectura de burbujas (px en imagen 1584px)
 
 
 # ---------- utilidades comunes ----------
