@@ -483,9 +483,16 @@ def _process_bloques(img, gray, thresh_resp, plantilla_gray, secs_p, ys_p, calib
     def _aplicar_M(x, y):
         return (M_auto[0,0]*x + M_auto[0,1]*y + M_auto[0,2],
                 M_auto[1,0]*x + M_auto[1,1]*y + M_auto[1,2])
-    cod_xs = [round(_aplicar_M(x, CODIGO_YS_PLANTILLA[0])[0] + cod_ox) for x in CODIGO_XS_PLANTILLA]
-    cod_ys = [round(_aplicar_M(CODIGO_XS_PLANTILLA[0], y)[1] + cod_oy) for y in CODIGO_YS_PLANTILLA]
-    cod_cal = (cod_xs, cod_ys, AVG_R)
+    hint_ys = [_aplicar_M(CODIGO_XS_PLANTILLA[0], y)[1] for y in CODIGO_YS_PLANTILLA]
+    cod_det = _detectar_codigo_grid(img, hint_ys=hint_ys)
+    if cod_det is not None:
+        # Grid detectado directo en el scan (M_auto sale de la grilla de respuestas
+        # y desplaza el codigo varias columnas).
+        cod_xs = [round(x + cod_ox) for x in cod_det[0]]
+        cod_ys = [round(y + cod_oy) for y in cod_det[1]]
+    else:
+        cod_xs = [round(_aplicar_M(x, CODIGO_YS_PLANTILLA[0])[0] + cod_ox) for x in CODIGO_XS_PLANTILLA]
+        cod_ys = [round(_aplicar_M(CODIGO_XS_PLANTILLA[0], y)[1] + cod_oy) for y in CODIGO_YS_PLANTILLA]
     marcas_cod = marcas_list[0]
 
     digitos = []
