@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import threading
+import unicodedata
 import uuid
 from collections import OrderedDict
 from pathlib import Path
@@ -20,11 +21,9 @@ from werkzeug.exceptions import HTTPException
 import main as motor
 import pdf_utils
 
-from . import detector, lector
+from . import almacen, detector, lector
 
-APP = Path(__file__).resolve().parent.parent
-UI = APP / "ui"
-PLANTILLAS = APP.parent / "img" / "plantillas"
+UI = Path(__file__).resolve().parent.parent / "ui"
 MAX_BYTES = 20 * 1024 * 1024
 MAX_BYTES_PDF = 150 * 1024 * 1024
 MAX_PAGINAS = 60
@@ -132,14 +131,8 @@ def _ejemplos():
 
 
 def _plantillas():
-    resultado = {}
-    for ruta in sorted(PLANTILLAS.glob("*/config.json")):
-        try:
-            config = json.loads(ruta.read_text(encoding="utf-8"))
-            resultado[config["nombre"]] = (ruta.parent, config)
-        except (OSError, ValueError, KeyError):
-            log.warning("Plantilla ilegible: %s", ruta)
-    return resultado
+    """{nombre: (carpeta, config)}, como las muestra la pantalla."""
+    return {nombre: (carpeta, config) for nombre, carpeta, config in almacen.listar().values()}
 
 
 @vista.get("/")
@@ -267,11 +260,13 @@ def guardar_plantilla():
     datos = request.get_json(silent=True) or {}
     img = _hoja(str(datos.get("id")))
     nombre = str(datos.get("nombre", "")).strip()
-    carpeta = re.sub(r"[^a-z0-9áéíóúñ]+", "-", nombre.lower()).strip("-")
+    # La carpeta es el id que usa la API: sin tildes, para escribirlo desde cualquier cliente
+    ascii_ = unicodedata.normalize("NFKD", nombre.lower()).encode("ascii", "ignore").decode()
+    carpeta = re.sub(r"[^a-z0-9]+", "-", ascii_).strip("-")
     if not carpeta or len(nombre) > 60:
         raise Aviso("Escribe un nombre de 1 a 60 caracteres, con letras o números.")
     zonas = _zonas(datos.get("zonas"), img)
-    destino = PLANTILLAS / carpeta
+    destino = almacen.CARPETA / carpeta
     if destino.exists() and not datos.get("sobrescribir"):
         raise Aviso("Ya existe una plantilla con ese nombre.", 409)
     destino.mkdir(parents=True, exist_ok=True)

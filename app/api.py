@@ -12,7 +12,7 @@ import time
 import uuid
 import cv2
 import numpy as np
-from flask import Flask, request, jsonify
+from flask import Flask, abort, request, jsonify
 from werkzeug.exceptions import HTTPException
 from pathlib import Path
 
@@ -20,6 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import main as omr
 import pdf_utils
+from plantillas import almacen, lector
 from plantillas.web import vista
 
 
@@ -96,7 +97,38 @@ MAX_WORKERS = 5
 _omr_lock = threading.Lock()
 
 
-def _resultado_imagen(img, nombre_base, pagina=None, calib=None):
+def _resultado_plantilla(img, base, plantilla):
+    """Lee una imagen con una plantilla guardada."""
+    identificador, preparada = plantilla
+    base = {**base, "plantilla_id": identificador}
+    try:
+        with _omr_lock:
+            leido, _ = lector.leer(preparada, cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
+    except Exception as e:
+        log.error("Error con la plantilla %s [%s pag=%s]: %s\n%s", identificador,
+                  base["archivo"], base.get("pagina"), e, traceback.format_exc())
+        return {**base, "ok": False, "error": f"Error interno: {e}"}
+
+    if leido["estado"] == "rechazada":
+        return {**base, "ok": False, "estado_lectura": "rechazada", "error": leido["motivo"]}
+
+    respuestas = leido["respuestas"]
+    return {
+        **base,
+        "ok": True,
+        "estado_lectura": leido["estado"],
+        "motivo": leido["motivo"],
+        "confianza": leido["confianza"],
+        "codigo": leido["codigo"],
+        "total_preguntas": len(respuestas),
+        "marcadas":  sum(1 for v in respuestas.values() if v is not None),
+        "en_blanco": sum(1 for v in respuestas.values() if v is None),
+        "respuestas": respuestas,
+        "detalle": leido["detalle"],
+    }
+
+
+def _resultado_imagen(img, nombre_base, pagina=None, calib=None, plantilla=None):
     """Ejecuta el OMR sobre una imagen OpenCV y devuelve el dict de resultado."""
     base = {"archivo": nombre_base}
     if pagina is not None:
@@ -104,6 +136,9 @@ def _resultado_imagen(img, nombre_base, pagina=None, calib=None):
 
     if img is None:
         return {**base, "ok": False, "error": "Imagen vacía o no decodificable"}
+
+    if plantilla is not None:
+        return _resultado_plantilla(img, base, plantilla)
 
     try:
         with _omr_lock:
@@ -135,7 +170,8 @@ def _resultado_imagen(img, nombre_base, pagina=None, calib=None):
     }
 
 
-def _procesar_archivo(nombre, datos, cancel_flag, reg_executor, on_progress=None, calib=None, imagenes_pre=None):
+def _procesar_archivo(nombre, datos, cancel_flag, reg_executor, on_progress=None, calib=None,
+                      imagenes_pre=None, plantilla=None):
     """Procesa los bytes de un archivo (imagen o PDF) y devuelve lista de resultados."""
     if cancel_flag.is_set():
         raise _JobCancelado()
@@ -177,7 +213,7 @@ def _procesar_archivo(nombre, datos, cancel_flag, reg_executor, on_progress=None
         def _procesar_pag(i, img):
             if cancel_flag.is_set():
                 raise _JobCancelado()
-            res = _resultado_imagen(img, nombre, i + 1, calib=calib)
+            res = _resultado_imagen(img, nombre, i + 1, calib=calib, plantilla=plantilla)
             with completadas_lock:
                 completadas[0] += 1
                 if on_progress:
@@ -222,7 +258,7 @@ def _procesar_archivo(nombre, datos, cancel_flag, reg_executor, on_progress=None
         return [{"archivo": nombre, "ok": False, "error": "No se pudo decodificar la imagen"}]
     if cancel_flag.is_set():
         raise _JobCancelado()
-    resultado = _resultado_imagen(img, nombre, calib=calib)
+    resultado = _resultado_imagen(img, nombre, calib=calib, plantilla=plantilla)
     if on_progress:
         on_progress({"fase": "lectura", "pagina_actual": 1, "total_paginas": 1})
     return [resultado]
@@ -249,7 +285,8 @@ def _leer_archivos_request():
     return pares
 
 
-def _ejecutar_lote(pares, cancel_flag, reg_executor, on_progress=None, calib=None, imagenes_pre_map=None):
+def _ejecutar_lote(pares, cancel_flag, reg_executor, on_progress=None, calib=None,
+                   imagenes_pre_map=None, plantilla=None):
     """Procesa una lista de (nombre, datos, err_lectura) y arma la respuesta final."""
     resultados = []
     pendientes = []
@@ -266,7 +303,7 @@ def _ejecutar_lote(pares, cancel_flag, reg_executor, on_progress=None, calib=Non
         try:
             futuros = [(n, ex_outer.submit(
                 _procesar_archivo, n, d, cancel_flag, reg_executor, on_progress, calib,
-                imagenes_pre_map.get(n) if imagenes_pre_map else None
+                imagenes_pre_map.get(n) if imagenes_pre_map else None, plantilla
             )) for n, d in pendientes]
             for nombre, fut in futuros:
                 try:
@@ -307,6 +344,32 @@ def _leer_calib_request():
         return c
     except Exception:
         return None
+
+
+def _leer_plantilla_request():
+    """(id, lector.Base) de la plantilla pedida en 'plantilla_id', o None si no se pidió."""
+    identificador = request.form.get("plantilla_id")
+    if not identificador:
+        return None
+    if request.form.get("calibracion"):
+        abort(400, "La calibración no se aplica a las plantillas")
+    try:
+        preparada = almacen.preparar(identificador)
+    except Exception as e:
+        log.error("No se pudo preparar la plantilla %s: %s", identificador, e)
+        abort(400, f"No se pudo preparar la plantilla: {e}")
+    if preparada is None:
+        abort(404, "Plantilla no encontrada")
+    return identificador, preparada
+
+
+@app.get("/plantillas")
+def get_plantillas():
+    """Lista las plantillas guardadas."""
+    return jsonify({"ok": True, "plantillas": [
+        {"id": identificador, "nombre": nombre}
+        for identificador, (nombre, _, _) in almacen.listar().items()
+    ]})
 
 
 @app.get("/plantilla")
@@ -722,6 +785,7 @@ def diagnostico():
 def procesar():
     conv_id = request.form.get("conversion_id")
     calib   = _leer_calib_request()
+    plantilla = _leer_plantilla_request()
 
     if conv_id:
         deadline = time.time() + 120
@@ -742,7 +806,7 @@ def procesar():
         _no_cancel = threading.Event()
         return jsonify(_ejecutar_lote(
             pares, _no_cancel, lambda _: None,
-            calib=calib, imagenes_pre_map={nombre: c["imagenes"]}
+            calib=calib, imagenes_pre_map={nombre: c["imagenes"]}, plantilla=plantilla
         )), 200
 
     pares = _leer_archivos_request()
@@ -752,7 +816,8 @@ def procesar():
             "error": "Falta el campo 'imagenes[]' (o 'imagen') en el formulario"
         }), 400
     _no_cancel = threading.Event()
-    return jsonify(_ejecutar_lote(pares, _no_cancel, lambda _: None, calib=calib)), 200
+    return jsonify(_ejecutar_lote(pares, _no_cancel, lambda _: None,
+                                  calib=calib, plantilla=plantilla)), 200
 
 
 _jobs = {}
@@ -898,7 +963,7 @@ def _correr_job_pdf_imagenes(job_id, datos):
                 pass
 
 
-def _correr_job(job_id, pares, calib=None, imagenes_pre_map=None):
+def _correr_job(job_id, pares, calib=None, imagenes_pre_map=None, plantilla=None):
     cancel_flag = threading.Event()
     executores = []
     executores_lock = threading.Lock()
@@ -919,7 +984,9 @@ def _correr_job(job_id, pares, calib=None, imagenes_pre_map=None):
                 job.update(info)
 
     try:
-        respuesta = _ejecutar_lote(pares, cancel_flag, reg_executor, on_progress=on_progress, calib=calib, imagenes_pre_map=imagenes_pre_map)
+        respuesta = _ejecutar_lote(pares, cancel_flag, reg_executor, on_progress=on_progress,
+                                   calib=calib, imagenes_pre_map=imagenes_pre_map,
+                                   plantilla=plantilla)
         with _jobs_lock:
             job = _jobs.get(job_id)
             if job and job.get("cancelado"):
@@ -943,7 +1010,7 @@ def _correr_job(job_id, pares, calib=None, imagenes_pre_map=None):
             })
 
 
-def _correr_job_conv(job_id, conv_id, calib=None):
+def _correr_job_conv(job_id, conv_id, calib=None, plantilla=None):
     """Espera la conversión bg y procesa las imágenes pre-cargadas."""
     cancel_flag = threading.Event()
     executores = []
@@ -995,7 +1062,7 @@ def _correr_job_conv(job_id, conv_id, calib=None):
         respuesta = _ejecutar_lote(
             pares, cancel_flag, reg_executor,
             on_progress=on_progress, calib=calib,
-            imagenes_pre_map={nombre: imagenes}
+            imagenes_pre_map={nombre: imagenes}, plantilla=plantilla
         )
         with _jobs_lock:
             job = _jobs.get(job_id)
@@ -1017,6 +1084,7 @@ def _correr_job_conv(job_id, conv_id, calib=None):
 def procesar_async():
     conv_id = request.form.get("conversion_id")
     calib   = _leer_calib_request()
+    plantilla = _leer_plantilla_request()
 
     if conv_id:
         _purgar_jobs()
@@ -1028,7 +1096,8 @@ def procesar_async():
         job_id = uuid.uuid4().hex
         with _jobs_lock:
             _jobs[job_id] = {"estado": "procesando", "inicio": time.time(), "total_archivos": 1}
-        threading.Thread(target=_correr_job_conv, args=(job_id, conv_id, calib), daemon=True).start()
+        threading.Thread(target=_correr_job_conv,
+                         args=(job_id, conv_id, calib, plantilla), daemon=True).start()
         return jsonify({"ok": True, "job_id": job_id, "estado": "procesando", "total_archivos": 1}), 202
 
     pares = _leer_archivos_request()
@@ -1049,7 +1118,8 @@ def procesar_async():
             "total_archivos": total_archivos,
         }
 
-    hilo = threading.Thread(target=_correr_job, args=(job_id, pares, calib), daemon=True)
+    hilo = threading.Thread(target=_correr_job, args=(job_id, pares, calib, None, plantilla),
+                            daemon=True)
     hilo.start()
 
     return jsonify({
