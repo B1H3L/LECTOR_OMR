@@ -17,7 +17,7 @@ Base URL: `http://localhost:5000`
 
 ---
 
-## <span class="http http--get">GET</span> `/ping` { #get-ping }
+## <span class="http http--get">GET</span> `/ping` { #get-ping data-toc-label="/ping" }
 
 Verifica que el servidor esté activo.
 
@@ -29,7 +29,7 @@ Verifica que el servidor esté activo.
 
 ---
 
-## <span class="http http--get">GET</span> `/plantilla` { #get-plantilla }
+## <span class="http http--get">GET</span> `/plantilla` { #get-plantilla data-toc-label="/plantilla" }
 
 Devuelve la imagen `base.png` (redimensionada a 1584 px) codificada en base64. Usar en el front-end para mostrar la plantilla de referencia durante la calibración.
 
@@ -53,7 +53,7 @@ Devuelve la imagen `base.png` (redimensionada a 1584 px) codificada en base64. U
 
 ---
 
-## <span class="http http--post">POST</span> `/calibrar/preview` { #post-calibrarpreview }
+## <span class="http http--post">POST</span> `/calibrar/preview` { #post-calibrarpreview data-toc-label="/calibrar/preview" }
 
 Convierte la primera página de un PDF (o una imagen) a PNG en base64 para previsualización en el editor de calibración. Además, intenta auto-detectar la grilla de burbujas y devuelve las coordenadas de los puntos de respuestas y del grid de código.
 
@@ -103,7 +103,7 @@ Convierte la primera página de un PDF (o una imagen) a PNG en base64 para previ
 
 ---
 
-## <span class="http http--post">POST</span> `/calibrar/debug` { #post-calibrardebug }
+## <span class="http http--post">POST</span> `/calibrar/debug` { #post-calibrardebug data-toc-label="/calibrar/debug" }
 
 Devuelve la imagen anotada con los círculos exactos donde el sistema leerá cada burbuja (verde = respuestas, azul = código). Útil para verificar visualmente que la calibración es correcta antes de procesar un lote.
 
@@ -129,7 +129,7 @@ Devuelve la imagen anotada con los círculos exactos donde el sistema leerá cad
 
 ---
 
-## <span class="http http--post">POST</span> `/diagnostico` { #post-diagnostico }
+## <span class="http http--post">POST</span> `/diagnostico` { #post-diagnostico data-toc-label="/diagnostico" }
 
 Procesa una imagen y devuelve los **scores crudos** de cada burbuja: la fracción de píxeles marcados, la opción ganadora, el margen respecto a la segunda opción y si se considera detectada. Útil para depurar por qué una respuesta no se detecta.
 
@@ -187,7 +187,7 @@ Procesa una imagen y devuelve los **scores crudos** de cada burbuja: la fracció
 
 ---
 
-## <span class="http http--post">POST</span> `/procesar` { #post-procesar }
+## <span class="http http--post">POST</span> `/procesar` { #post-procesar data-toc-label="/procesar" }
 
 Procesa uno o más archivos (imágenes o PDFs) de forma **síncrona** y devuelve los resultados inmediatamente.
 
@@ -257,7 +257,7 @@ Procesa uno o más archivos (imágenes o PDFs) de forma **síncrona** y devuelve
 
 ---
 
-## <span class="http http--post">POST</span> `/procesar_async` { #post-procesar_async }
+## <span class="http http--post">POST</span> `/procesar_async` { #post-procesar_async data-toc-label="/procesar_async" }
 
 Encola el procesamiento en segundo plano y devuelve un `job_id` para consultar el progreso después.
 
@@ -278,7 +278,7 @@ Idéntico a `POST /procesar` (acepta `imagenes[]`, `imagen`, `calibracion` y `co
 
 ---
 
-## <span class="http http--get">GET</span> `/resultado/{job_id}` { #get-resultadojob_id }
+## <span class="http http--get">GET</span> `/resultado/{job_id}` { #get-resultadojob_id data-toc-label="/resultado/:job_id" }
 
 Consulta el estado y progreso de un trabajo asíncrono.
 
@@ -360,7 +360,7 @@ Consulta el estado y progreso de un trabajo asíncrono.
 
 ---
 
-## <span class="http http--delete">DELETE</span> `/resultado/{job_id}` { #delete-resultadojob_id }
+## <span class="http http--delete">DELETE</span> `/resultado/{job_id}` { #delete-resultadojob_id data-toc-label="/resultado/:job_id" }
 
 Cancela un job asíncrono que está en curso.
 
@@ -400,7 +400,7 @@ Cancela un job asíncrono que está en curso.
 
 ---
 
-## <span class="http http--post">POST</span> `/pdf/imagenes/async` { #post-pdfimagenesasync }
+## <span class="http http--post">POST</span> `/pdf/imagenes/async` { #post-pdfimagenesasync data-toc-label="/pdf/imagenes/async" }
 
 Convierte un PDF completo a imágenes JPEG en base64 de forma asíncrona, para previsualizar todas las páginas en el front-end. **No ejecuta OMR.** Las páginas se renderizan a ~900 px de ancho (suficiente para previsualización, no para OMR).
 
