@@ -67,12 +67,12 @@ Las alternativas `"1"` a `"5"` corresponden a las burbujas A a E de la hoja.
 
 Sitio web: <https://b1h3l.github.io/LECTOR_OMR/>
 
-| Documento | Contenido |
+| Página | Contenido |
 |---|---|
-| [Instalación y despliegue](docs/instalacion.md) | Entorno, producción, logs y actualización |
-| [Guía de uso](docs/uso.md) | API, línea de comandos y calibración |
-| [Referencia de la API](docs/api.md) | Endpoints, parámetros y respuestas |
-| [Arquitectura](docs/arquitectura.md) | Módulos, flujo de lectura y ajuste del motor |
+| [Instalación](https://b1h3l.github.io/LECTOR_OMR/instalacion/) | Entorno, producción, logs y actualización |
+| [Uso](https://b1h3l.github.io/LECTOR_OMR/uso/) | API y línea de comandos |
+| [Referencia API](https://b1h3l.github.io/LECTOR_OMR/api/) | Endpoints, calibración y respuestas |
+| [Arquitectura](https://b1h3l.github.io/LECTOR_OMR/arquitectura/) | Módulos, flujo de lectura y ajuste del motor |
 
 ## Estructura del proyecto
 
