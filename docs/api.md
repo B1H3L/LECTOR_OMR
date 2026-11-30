@@ -6,6 +6,7 @@ Base URL: `http://localhost:5000`
 |---|---|---|
 | <span class="http http--get">GET</span> | [`/ping`](#get-ping) | Estado del servidor |
 | <span class="http http--get">GET</span> | [`/plantilla`](#get-plantilla) | Imagen de la plantilla |
+| <span class="http http--get">GET</span> | [`/plantillas`](#get-plantillas) | Plantillas guardadas |
 | <span class="http http--post">POST</span> | [`/procesar`](#post-procesar) | Lectura síncrona |
 | <span class="http http--post">POST</span> | [`/procesar_async`](#post-procesar_async) | Lectura asíncrona |
 | <span class="http http--get">GET</span> | [`/resultado/{job_id}`](#get-resultadojob_id) | Estado y resultado de un trabajo |
@@ -14,6 +15,8 @@ Base URL: `http://localhost:5000`
 | <span class="http http--post">POST</span> | [`/calibrar/debug`](#post-calibrardebug) | Imagen anotada con los puntos de lectura |
 | <span class="http http--post">POST</span> | [`/diagnostico`](#post-diagnostico) | Puntuación de cada burbuja |
 | <span class="http http--post">POST</span> | [`/pdf/imagenes/async`](#post-pdfimagenesasync) | Convertir un PDF a imágenes |
+
+Las rutas bajo `/ui` son internas de la [pantalla web](uso.md#pantalla-web) y no forman parte de esta referencia.
 
 ---
 
@@ -50,6 +53,25 @@ Devuelve la imagen `base.png` (redimensionada a 1584 px) codificada en base64. U
 ```json
 { "ok": false, "error": "Plantilla no encontrada" }
 ```
+
+---
+
+## <span class="http http--get">GET</span> `/plantillas` { #get-plantillas data-toc-label="/plantillas" }
+
+Lista las plantillas guardadas desde la [pantalla web](uso.md#pantalla-web). El valor `id` es el que se envía en el campo `plantilla_id`.
+
+### Response `200 OK`
+
+```json
+{
+  "ok": true,
+  "plantillas": [
+    { "id": "admision-demo-120", "nombre": "Admisión demo 120" }
+  ]
+}
+```
+
+Si no hay plantillas guardadas, `plantillas` es una lista vacía.
 
 ---
 
@@ -199,6 +221,7 @@ Procesa uno o más archivos (imágenes o PDFs) de forma **síncrona** y devuelve
 | `imagen` | file | Sí* | Archivo único alternativo |
 | `calibracion` | string (JSON) | No | Ajuste de posición (ver sección [Calibración](#calibracion)) |
 | `conversion_id` | string | No | ID de una conversión pre-cargada via `/calibrar/preview`. Si se pasa, no se requiere el campo `imagenes[]` |
+| `plantilla_id` | string | No | ID de una [plantilla guardada](#get-plantillas). No admite `calibracion` (ver [Lectura con plantilla](#lectura-con-plantilla)) |
 
 *Al menos `imagenes[]`/`imagen` o `conversion_id` es obligatorio.
 
@@ -255,6 +278,58 @@ Procesa uno o más archivos (imágenes o PDFs) de forma **síncrona** y devuelve
 | `respuestas` | object | Mapa `"N" → "opción"` o `null` si en blanco |
 | `error` | string | Mensaje de error (solo si `ok: false`) |
 
+### Lectura con plantilla
+
+Con `plantilla_id`, la hoja se compara con la hoja base de esa plantilla. Cada entrada de `resultados` tiene este formato:
+
+```json
+{
+  "archivo": "examen.png",
+  "plantilla_id": "admision-demo-120",
+  "ok": true,
+  "estado_lectura": "revisar",
+  "motivo": null,
+  "confianza": 0.61,
+  "codigo": "20260002",
+  "total_preguntas": 120,
+  "marcadas": 116,
+  "en_blanco": 4,
+  "respuestas": { "1": "D", "12": null, "57": null, "...": "..." },
+  "detalle": { "12": "multiple", "48": "multiple", "57": "en_blanco", "66": "en_blanco" }
+}
+```
+
+| Campo | Tipo | Descripción |
+|---|---|---|
+| `plantilla_id` | string | Plantilla usada |
+| `estado_lectura` | string | `"ok"`, `"revisar"` o `"rechazada"` |
+| `motivo` | string o `null` | Aviso cuando una parte de la hoja no coincide bien con la base |
+| `confianza` | número | Coincidencia entre el escaneo y la hoja base |
+| `codigo` | string o `null` | Dígitos leídos, con `?` en los no leídos. `null` si la plantilla no tiene zona de código. Con varias zonas, los códigos se separan con un espacio |
+| `respuestas` | object | Mapa `"N" → opción`, con las opciones definidas en la plantilla |
+| `en_blanco` | int | Preguntas sin respuesta asignada: en blanco, múltiples y dudosas |
+| `detalle` | object | Preguntas sin respuesta asignada: `"en_blanco"`, `"multiple"` o `"dudosa"` |
+
+Una hoja rechazada devuelve `ok: false`:
+
+```json
+{
+  "archivo": "otra.png",
+  "plantilla_id": "admision-demo-120",
+  "ok": false,
+  "estado_lectura": "rechazada",
+  "error": "Faltan burbujas en la imagen: está cortada o no es del mismo formato que la hoja base."
+}
+```
+
+La petición completa se rechaza en estos casos:
+
+| Código | `error` |
+|---|---|
+| `400` | `"La calibración no se aplica a las plantillas"` |
+| `400` | `"No se pudo preparar la plantilla: ..."` |
+| `404` | `"Plantilla no encontrada"` |
+
 ---
 
 ## <span class="http http--post">POST</span> `/procesar_async` { #post-procesar_async data-toc-label="/procesar_async" }
@@ -263,7 +338,7 @@ Encola el procesamiento en segundo plano y devuelve un `job_id` para consultar e
 
 ### Request
 
-Idéntico a `POST /procesar` (acepta `imagenes[]`, `imagen`, `calibracion` y `conversion_id`).
+Idéntico a `POST /procesar` (acepta `imagenes[]`, `imagen`, `calibracion`, `conversion_id` y `plantilla_id`).
 
 ### Response `202 Accepted`
 
@@ -446,7 +521,7 @@ Usa `GET /resultado/{job_id}` para consultar el progreso. Cuando el job termine:
 
 ## Calibración
 
-Los endpoints `/procesar`, `/procesar_async`, `/calibrar/debug` y `/diagnostico` aceptan un campo opcional `calibracion` (JSON serializado como string) que permite ajustar la posición de lectura de burbujas cuando el auto-detector no coincide exactamente con la hoja real.
+Los endpoints `/procesar`, `/procesar_async`, `/calibrar/debug` y `/diagnostico` aceptan un campo opcional `calibracion` (JSON serializado como string) que permite ajustar la posición de lectura de burbujas cuando el auto-detector no coincide exactamente con la hoja real. La calibración no se combina con `plantilla_id`.
 
 ### Formato global (offset uniforme)
 
@@ -508,6 +583,9 @@ Cuando una imagen no puede procesarse, su entrada en `resultados` tendrá `ok: f
 | `"Archivo demasiado grande (max 20 MB)"` / `"(max 150 MB)"` | La imagen supera 20 MB o el PDF supera 150 MB |
 | `"El PDF no contiene páginas"` | El PDF está vacío o dañado |
 | `"Tipo de archivo no soportado: '.ext'"` | Extensión no soportada |
+| `"No se pudo alinear con la hoja base."` | Con plantilla: no se encontró correspondencia con la hoja base |
+| `"Faltan burbujas en la imagen: ..."` | Con plantilla: la imagen está cortada o es de otro formato |
+| `"La imagen no coincide con la hoja base."` | Con plantilla: la coincidencia es demasiado baja |
 
 ---
 

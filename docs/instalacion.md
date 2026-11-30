@@ -92,6 +92,15 @@ LECTOR_OMR/
     Usa `-w 1`. Los trabajos asíncronos se guardan en memoria; con varios procesos,
     `GET /resultado/{job_id}` puede responder 404.
 
+!!! danger "Bloquea `/ui` en el proxy inverso"
+    La [pantalla web](uso.md#pantalla-web) está pensada solo para el propio equipo. Un proxy instalado en la misma máquina puede hacer que peticiones externas parezcan locales. En Nginx:
+
+    ```nginx
+    location /ui {
+        return 403;
+    }
+    ```
+
 ---
 
 ## Verificar la instalación
@@ -113,9 +122,12 @@ LECTOR_OMR/
 ├── app/
 │   ├── api.py
 │   ├── main.py
+│   ├── plantillas/     ← lectura con hoja base
+│   ├── ui/             ← pantalla web
 │   └── ...
 ├── img/
-│   └── base.png        ← plantilla OMR (obligatoria)
+│   ├── base.png        ← plantilla OMR (obligatoria)
+│   └── plantillas/     ← creada al guardar plantillas
 ├── logs/
 │   └── omr_api.log     ← generado automáticamente al iniciar la API
 └── ...

@@ -13,9 +13,16 @@ LECTOR_OMR/
 │   ├── api.py          # Servidor Flask: endpoints REST y gestión de jobs
 │   ├── main.py         # Motor OMR: detección de círculos y lectura de marcas
 │   ├── pdf_utils.py    # Conversión de PDFs a imágenes con PyMuPDF
-│   └── pdf_lector.py   # CLI: procesar PDFs directamente desde terminal
+│   ├── pdf_lector.py   # CLI: procesar PDFs directamente desde terminal
+│   ├── plantillas/     # Lectura con hoja base
+│   │   ├── detector.py # Búsqueda de burbujas dentro de una zona
+│   │   ├── lector.py   # Alineación y lectura contra la hoja base
+│   │   ├── almacen.py  # Plantillas guardadas
+│   │   └── web.py      # Rutas de la pantalla /ui
+│   └── ui/             # Pantalla web (index.html, app.js, estilo.css)
 ├── img/
-│   └── base.png        # Plantilla OMR (hoja en blanco)
+│   ├── base.png        # Plantilla OMR (hoja en blanco)
+│   └── plantillas/     # Plantillas guardadas (no se versiona)
 ├── logs/               # Logs rotativos generados automáticamente
 ├── pdf/                # Carpeta de entrada para el CLI
 ├── docs/               # Esta documentación
@@ -203,12 +210,12 @@ Procesamiento alternativo para calibración por bloques. Cada sección tiene su 
 
 ### Funciones y su propósito
 
-#### `_resultado_imagen(img, nombre_base, pagina=None, calib=None)`
-Recibe una imagen OpenCV ya decodificada, llama al motor OMR protegido por `_omr_lock`, y devuelve el dict de resultado estándar. Maneja todos los errores posibles del motor y los convierte en `{"ok": false, "error": "..."}`.
+#### `_resultado_imagen(img, nombre_base, pagina=None, calib=None, plantilla=None)`
+Recibe una imagen OpenCV ya decodificada, llama al motor OMR protegido por `_omr_lock`, y devuelve el dict de resultado estándar. Maneja todos los errores posibles del motor y los convierte en `{"ok": false, "error": "..."}`. Si recibe `plantilla`, delega en `_resultado_plantilla()`, que usa `lector.leer()` en lugar de `omr.process()`.
 
 - **El lock es obligatorio:** el motor OMR no es thread-safe. Si quitas el `with _omr_lock`, el sistema se comportará de forma impredecible bajo carga concurrente.
 
-#### `_procesar_archivo(nombre, datos, cancel_flag, reg_executor, on_progress=None, calib=None, imagenes_pre=None)`
+#### `_procesar_archivo(nombre, datos, cancel_flag, reg_executor, on_progress=None, calib=None, imagenes_pre=None, plantilla=None)`
 Recibe el nombre y los bytes raw de un archivo (o imágenes ya pre-convertidas via `imagenes_pre`). Decide si es imagen o PDF, valida extensión y tamaño, y orquesta el procesamiento:
 
 - Si es **PDF**: llama a `pdf_utils.pdf_a_imagenes()` y procesa cada página en paralelo con `ThreadPoolExecutor`. Registra el executor en `reg_executor` para que pueda ser cancelado externamente.
@@ -227,7 +234,10 @@ Lee los archivos del request Flask. Soporta tanto `imagenes[]` (múltiples archi
 #### `_leer_calib_request()`
 Lee el campo `calibracion` del form como string JSON y lo devuelve como dict o `None` si está ausente o malformado.
 
-#### `_ejecutar_lote(pares, cancel_flag, reg_executor, on_progress=None, calib=None, imagenes_pre_map=None)`
+#### `_leer_plantilla_request()`
+Lee el campo `plantilla_id` y prepara la plantilla con `almacen.preparar()`. Responde `404` si no existe y `400` si no se puede preparar o si la petición incluye `calibracion`.
+
+#### `_ejecutar_lote(pares, cancel_flag, reg_executor, on_progress=None, calib=None, imagenes_pre_map=None, plantilla=None)`
 Itera sobre todos los archivos recibidos, llama a `_procesar_archivo()` por cada uno, y arma el JSON de respuesta final con totales de éxito/error. Crea su propio `ThreadPoolExecutor` y lo registra en `reg_executor` para cancelación inmediata.
 
 #### Jobs asíncronos (`_jobs`, `_correr_job`, `_purgar_jobs`)
@@ -243,6 +253,43 @@ El `conversion_id` puede pasarse a `/procesar` o `/procesar_async` para procesar
 
 #### `_correr_job_pdf_imagenes(job_id, datos)`
 Job específico para `POST /pdf/imagenes/async`. Convierte el PDF a JPEG base64 (~900 px de ancho) para previsualización. Escribe el PDF a un archivo temporal para que los workers lo abran por ruta sin duplicar en RAM, y lo elimina al finalizar.
+
+---
+
+## `plantillas/` — Lectura con hoja base
+
+Lee hojas de cualquier diseño comparándolas con su hoja en blanco. No usa `main.py` para leer las marcas.
+
+| Módulo | Responsabilidad |
+|---|---|
+| `detector.py` | `analizar_zona()` busca los contornos redondos de una zona y deduce radio, bloques, filas, columnas e inclinación |
+| `lector.py` | `Base` prepara la hoja en blanco; `alinear()` lleva el escaneo a sus coordenadas con SIFT y homografía; `leer()` puntúa cada burbuja y clasifica la lectura |
+| `almacen.py` | Lista las plantillas de `img/plantillas/` y mantiene hasta 5 preparadas en memoria |
+| `web.py` | Rutas de `/ui`, control de acceso local y lecturas en segundo plano |
+
+Cada plantilla es una carpeta con `base.png` y `config.json` (nombre, tamaño de la imagen y zonas).
+
+### Umbrales de `lector.py`
+
+| Constante | Valor actual | Significado |
+|---|---|---|
+| `UMBRAL_MARCA` | `0.40` | Fracción oscurecida para considerar pintada una burbuja |
+| `UMBRAL_DUDA` | `0.18` | Por debajo, la burbuja está vacía |
+| `OSCURECIDO` | `0.25` | Cuánto debe oscurecerse un píxel respecto a la base |
+| `CORRELACION_MINIMA` | `0.30` | Por debajo, la hoja se rechaza |
+| `CORRELACION_TRAMO` | `0.20` | Un tramo por debajo obliga a revisar la hoja |
+| `COINCIDENCIAS_MINIMAS` | `15` | Puntos coincidentes necesarios para alinear |
+
+```mermaid
+flowchart TD
+    A[Escaneo en grises] --> B[Alinear con la hoja base]
+    B --> C{¿Alineada y completa?}
+    C -- No --> X[Rechazada]
+    C -- Sí --> D[Puntuar las burbujas por tramos]
+    D --> E{¿Coincide con la base?}
+    E -- No --> X
+    E -- Sí --> F[Clasificar: ok o revisar]
+```
 
 ---
 
@@ -275,6 +322,8 @@ python app/pdf_lector.py [archivo.pdf] [--debug]
 ---
 
 ## Flujo de procesamiento completo
+
+Este es el flujo de la hoja incluida. Con `plantilla_id` se usa el flujo de [`plantillas/`](#plantillas-lectura-con-hoja-base).
 
 ```mermaid
 flowchart TD
@@ -333,6 +382,7 @@ Expone los endpoints REST y gestiona el ciclo de vida de los jobs asíncronos.
     |---|---|---|
     | `GET` | `/ping` | Health-check del servidor |
     | `GET` | `/plantilla` | Devuelve `base.png` en base64 para el editor de calibración |
+    | `GET` | `/plantillas` | Lista las plantillas guardadas |
     | `POST` | `/calibrar/preview` | Vista previa de imagen + posiciones auto-detectadas de la grilla |
     | `POST` | `/calibrar/debug` | Imagen anotada con los puntos exactos de lectura de burbujas |
     | `POST` | `/diagnostico` | Scores crudos por burbuja para depuración |
@@ -348,6 +398,8 @@ Expone los endpoints REST y gestiona el ciclo de vida de los jobs asíncronos.
     Cliente
       │
       ├── GET  /plantilla             →  Lee img/base.png y devuelve base64
+      │
+      ├── GET  /plantillas            →  almacen.listar()
       │
       ├── POST /calibrar/preview      →  Convierte a PNG + auto-detecta grilla
       │                                    └── Inicia _convertir_pdf_bg() si es PDF
@@ -396,3 +448,5 @@ with _omr_lock:
 ```
 
 Las páginas de un mismo PDF se procesan en paralelo, pero cada una espera su turno para acceder al motor OMR.
+
+Las lecturas con `plantilla_id` usan el mismo `_omr_lock`. La pantalla `/ui` lee en segundo plano con su propio bloqueo, un archivo a la vez, y serializa el acceso a PyMuPDF.

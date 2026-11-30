@@ -19,7 +19,7 @@ API REST que lee hojas de respuestas a partir de una foto o un PDF escaneado y d
 <div class="stats">
   <div><strong>120</strong><span>preguntas por hoja</span></div>
   <div><strong>8</strong><span>dígitos de código</span></div>
-  <div><strong>10</strong><span>endpoints REST</span></div>
+  <div><strong>11</strong><span>endpoints REST</span></div>
   <div><strong>150 MB</strong><span>máximo por PDF</span></div>
 </div>
 
@@ -50,6 +50,22 @@ API REST que lee hojas de respuestas a partir de una foto o un PDF escaneado y d
     **PyMuPDF** convierte cada página en una imagen y entrega un resultado independiente por página.
 
     [:octicons-arrow-right-24: Procesar un PDF](uso.md#procesar-un-pdf)
+
+-   :material-monitor-dashboard:{ .lg .middle } **Pantalla web**
+
+    ---
+
+    Marca las zonas sobre la hoja en blanco, revisa las dudas y descarga el CSV.
+
+    [:octicons-arrow-right-24: Pantalla web](uso.md#pantalla-web)
+
+-   :material-file-document-multiple:{ .lg .middle } **Plantillas propias**
+
+    ---
+
+    Guarda otros diseños de hoja y úsalos desde la API con `plantilla_id`.
+
+    [:octicons-arrow-right-24: Leer con una plantilla](uso.md#leer-con-una-plantilla-desde-la-api)
 
 -   :material-lightning-bolt:{ .lg .middle } **Procesamiento asíncrono**
 
@@ -138,4 +154,4 @@ curl -X POST http://localhost:5000/procesar -F "imagenes[]=@examen.jpg"
 ```
 
 !!! warning "Seguridad"
-    La API no incluye autenticación ni límite de peticiones. Publícala detrás de un proxy inverso que aplique autenticación y HTTPS.
+    La API no incluye autenticación ni límite de peticiones. Publícala detrás de un proxy inverso que aplique autenticación y HTTPS, y que bloquee la ruta `/ui`.
