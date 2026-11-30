@@ -1,6 +1,6 @@
 # Referencia de la API
 
-[Volver al inicio](../README.md)
+[Volver al inicio](index.md)
 
 URL base: `http://localhost:5000`. Las peticiones con archivos usan `multipart/form-data`.
 
@@ -227,8 +227,7 @@ Mismos campos que `/calibrar/debug`.
 
 Una respuesta se considera detectada si `top >= DIFF_THR` y `delta >= DIFF_DELTA`.
 
-> [!NOTE]
-> Este endpoint calcula las marcas con un método simplificado, sin ajuste de brillo ni desplazamientos. Sus resultados pueden diferir de los de `/procesar`.
+> **Nota:** este endpoint calcula las marcas con un método simplificado, sin ajuste de brillo ni desplazamientos. Sus resultados pueden diferir de los de `/procesar`.
 
 ## POST `/pdf/imagenes/async`
 

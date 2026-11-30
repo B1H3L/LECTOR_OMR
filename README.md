@@ -65,6 +65,8 @@ Las alternativas `"1"` a `"5"` corresponden a las burbujas A a E de la hoja.
 
 ## Documentación
 
+Sitio web: <https://b1h3l.github.io/LECTOR_OMR/>
+
 | Documento | Contenido |
 |---|---|
 | [Instalación y despliegue](docs/instalacion.md) | Entorno, producción, logs y actualización |

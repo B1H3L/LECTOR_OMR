@@ -1,6 +1,6 @@
 # Guía de uso
 
-[Volver al inicio](../README.md)
+[Volver al inicio](index.md)
 
 ## Procesar archivos
 

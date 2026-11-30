@@ -1,6 +1,6 @@
 # Instalación y despliegue
 
-[Volver al inicio](../README.md)
+[Volver al inicio](index.md)
 
 ## Requisitos
 
@@ -52,8 +52,7 @@ curl http://localhost:5000/ping
 gunicorn -w 1 --threads 4 -b 127.0.0.1:5000 app.api:app
 ```
 
-> [!IMPORTANT]
-> Use un solo proceso (`-w 1`). Los trabajos asíncronos y las conversiones se guardan en memoria, por lo que con varios procesos las consultas a `/resultado/{job_id}` pueden responder 404.
+> **Importante:** use un solo proceso (`-w 1`). Los trabajos asíncronos y las conversiones se guardan en memoria, por lo que con varios procesos las consultas a `/resultado/{job_id}` pueden responder 404.
 
 Coloque un proxy inverso (por ejemplo, nginx) delante del servicio para añadir autenticación, HTTPS y límite de tamaño de petición.
 

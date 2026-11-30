@@ -1,6 +1,6 @@
 # Arquitectura
 
-[Volver al inicio](../README.md)
+[Volver al inicio](index.md)
 
 ## Módulos
 
@@ -13,18 +13,26 @@
 
 ## Flujo de lectura
 
-```mermaid
-flowchart TD
-    A[Imagen o PDF] --> B[Redimensionar a 1584 px]
-    B --> C{Horizontal?}
-    C -- No --> X[Error de alineación]
-    C -- Sí --> D[Normalizar contraste con CLAHE]
-    D --> E[Detectar la grilla con Hough]
-    E --> F[Alinear la plantilla: afín con RANSAC]
-    F --> G[Restar la imagen a la plantilla]
-    G --> H[Puntuar cada burbuja]
-    H --> I[Leer el código]
-    I --> J[Respuesta JSON]
+```text
+Imagen o PDF
+  ↓
+Redimensionar a 1584 px
+  ↓
+¿Horizontal?  ── No ──→  Error de alineación
+  ↓ Sí
+Normalizar contraste con CLAHE
+  ↓
+Detectar la grilla con Hough
+  ↓
+Alinear la plantilla (afín con RANSAC)
+  ↓
+Restar la imagen a la plantilla
+  ↓
+Puntuar cada burbuja
+  ↓
+Leer el código
+  ↓
+Respuesta JSON
 ```
 
 El diagrama describe la detección automática. Con [calibración manual](uso.md#calibración), cambia la forma de obtener las posiciones.
