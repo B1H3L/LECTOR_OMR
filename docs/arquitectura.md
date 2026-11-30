@@ -213,7 +213,7 @@ Recibe el nombre y los bytes raw de un archivo (o imágenes ya pre-convertidas v
 **Puedes cambiar aquí:**
 
 - `EXTENSIONES_PERMITIDAS`: agregar nuevos formatos de imagen soportados por OpenCV.
-- `TAMANO_MAX_BYTES`: límite de tamaño (actualmente 20 MB).
+- `TAMANO_MAX_BYTES`: límite de imágenes (20 MB). `TAMANO_MAX_BYTES_PDF`: límite de PDF (150 MB).
 - `MAX_WORKERS`: número de páginas de PDF procesadas en paralelo (actualmente 5).
 
 #### `_leer_archivos_request()`
@@ -418,7 +418,7 @@ Expone los endpoints REST y gestiona el ciclo de vida de los jobs asíncronos.
 
     | Límite | Valor |
     |---|---|
-    | Tamaño máximo por archivo (OMR) | 20 MB |
+    | Tamaño máximo por archivo (OMR) | 20 MB imagen, 150 MB PDF |
     | Tamaño máximo PDF para preview | 150 MB |
     | Workers paralelos (PDF) | 5 |
     | TTL de jobs completados | 1 hora |

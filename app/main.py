@@ -128,7 +128,120 @@ def _normalizar_scan(gray):
     return _clahe.apply(gray)
 
 
+_CAJA_RESP = (800, 235, 1460, 940)   # grilla de respuestas en coords de plantilla (x0, y0, x1, y1)
+
+
+def _ajuste_brillo(pa, gray, caja, M):
+    """(a, b) tal que gray ~ a*pa + b sobre la caja, ajuste lineal robusto (descarta el
+    10% de peores residuos, que son las marcas). CLAHE estira el contraste del scan distinto
+    que el de la plantilla: en scans muy blancos las franjas grises quedan ~60 niveles mas
+    oscuras que en la plantilla, mas que el umbral de marca (40), y filas enteras salian
+    marcadas. Devuelve (1, 0) si no se puede ajustar."""
+    h, w = gray.shape
+    x0, y0, x1, y1 = caja
+    pts = cv2.transform(np.float32([[[x0, y0], [x1, y0], [x0, y1], [x1, y1]]]), M)[0]
+    X0, Y0 = max(0, int(pts[:, 0].min())), max(0, int(pts[:, 1].min()))
+    X1, Y1 = min(w, int(pts[:, 0].max())), min(h, int(pts[:, 1].max()))
+    if X1 - X0 < 20 or Y1 - Y0 < 20:
+        return 1.0, 0.0
+    p = pa[Y0:Y1:2, X0:X1:2].astype(np.float32).ravel()
+    g = gray[Y0:Y1:2, X0:X1:2].astype(np.float32).ravel()
+    keep = np.ones(p.size, bool)
+    try:
+        for _ in range(3):
+            a, b = np.polyfit(p[keep], g[keep], 1)
+            res = np.abs(g - (a * p + b))
+            keep = res <= np.percentile(res, 90)
+    except (np.linalg.LinAlgError, ValueError):
+        return 1.0, 0.0
+    if not (0.3 <= a <= 4.0):
+        return 1.0, 0.0
+    return float(a), float(b)
+
+
+def _marcas_desplazadas(plantilla_gray, M, gray, sh=1, caja=_CAJA_RESP):
+    """Mascaras de marca (plantilla - scan) con la plantilla movida +-sh px.
+    El anillo de una burbuja vacia mal alineado 1-2 px aparece como 'marca';
+    una marca real aparece en todos los desplazamientos. Ver _score_burbuja.
+    `caja` (coords de plantilla) es la zona donde se iguala el brillo plantilla-scan."""
+    h, w = gray.shape
+    pl = _normalizar_scan(plantilla_gray)   # misma normalizacion que el scan
+    pa0 = cv2.warpAffine(pl, M, (w, h), flags=cv2.INTER_LINEAR,
+                         borderMode=cv2.BORDER_REPLICATE)
+    a, b = _ajuste_brillo(pa0, gray, caja, M)
+    pl = np.clip(pl.astype(np.float32) * a + b, 0, 255).astype(np.uint8)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    out = []
+    for dx in range(-sh, sh + 1):
+        for dy in range(-sh, sh + 1):
+            M2 = M.copy()
+            M2[0, 2] += dx
+            M2[1, 2] += dy
+            pa = cv2.warpAffine(pl, M2, (w, h), flags=cv2.INTER_LINEAR,
+                                borderMode=cv2.BORDER_REPLICATE)
+            _, m = cv2.threshold(cv2.subtract(pa, gray), 40, 255, cv2.THRESH_BINARY)
+            out.append(cv2.morphologyEx(m, cv2.MORPH_OPEN, kernel))
+    return out
+
+
+def _marca_simple(plantilla_gray, M, gray):
+    """Mascara de marca original (plantilla cruda - scan, un solo alineado). Se usa
+    solo para leer el CODIGO, que no pasa por el esquema de desplazamientos."""
+    h, w = gray.shape
+    pa = cv2.warpAffine(plantilla_gray, M, (w, h), flags=cv2.INTER_LINEAR,
+                        borderMode=cv2.BORDER_REPLICATE)
+    _, m = cv2.threshold(cv2.subtract(pa, gray), 40, 255, cv2.THRESH_BINARY)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    return cv2.morphologyEx(m, cv2.MORPH_OPEN, kernel)
+
+
+def _score_burbuja(marcas, cx, cy, r):
+    """Fraccion rellena de la burbuja: minimo entre los desplazamientos."""
+    r = max(r, 4)
+    mask = np.zeros((2 * r + 1, 2 * r + 1), np.uint8)
+    cv2.circle(mask, (r, r), r, 255, -1)
+    total = cv2.countNonZero(mask)
+    y0, x0 = cy - r, cx - r
+    if y0 < 0 or x0 < 0:
+        return 0.0
+    filled = min(cv2.countNonZero(cv2.bitwise_and(m[y0:y0 + 2 * r + 1, x0:x0 + 2 * r + 1], mask))
+                 for m in marcas)
+    return filled / total if total else 0.0
+
+
 # ---------- calibracion de grid ----------
+
+def _elegir_bloques(cands):
+    """Elige 4 grupos de 5 columnas sin solapar. Los bloques del formulario estan
+    equiespaciados: se exige separacion de inicios regular y gana la combinacion con
+    mas circulos detectados (evita tomar B..E + numero de pregunta del bloque
+    siguiente, que Hough detecta como circulo, en vez de A..E)."""
+    from itertools import combinations
+    # Primero separacion casi perfecta (los bloques reales dan var < 5); el umbral laxo
+    # queda de respaldo. Con solo var <= 100 ganaba una combinacion irregular con mas
+    # circulos (dos bloques corridos una columna, var ~95) sobre la correcta.
+    for max_var in (36, 100):
+        mejor, mejor_k = None, None
+        for combo in combinations(cands, 4):
+            idx = set()
+            for _, _, i, _ in combo:
+                idx |= set(range(i, i + 5))
+            if len(idx) < 20:
+                continue
+            gs = sorted((c[3] for c in combo), key=lambda g: g[0])
+            sep = [gs[k + 1][0] - gs[k][0] for k in range(3)]
+            if min(sep) < 100:
+                continue
+            var = float(np.var(sep))
+            if var > max_var:
+                continue
+            k = (sum(c[0] for c in combo), var)
+            if mejor_k is None or k < mejor_k:
+                mejor, mejor_k = gs, k
+        if mejor is not None:
+            return mejor
+    return None
+
 
 def _calibrar_grid(img_color, thresh):
     todos = _detectar_circulos(img_color)
@@ -147,17 +260,9 @@ def _calibrar_grid(img_color, thresh):
                           float(np.var(gp)), i, g))
     cands.sort()
 
-    secs, usados = [], set()
-    for _, _, i, g in cands:
-        rg = set(range(i, i + 5))
-        if not (rg & usados):
-            secs.append(g)
-            usados |= rg
-        if len(secs) == 4:
-            break
-    if len(secs) < 4:
+    secs = _elegir_bloques(cands)
+    if secs is None:
         return None
-    secs.sort(key=lambda g: g[0])
 
     xmin, xmax = secs[0][0] - 20, secs[-1][-1] + 20
     cg = [(x, y, r) for x, y, r in todos if xmin <= x <= xmax]
@@ -187,8 +292,23 @@ def _calibrar_grid(img_color, thresh):
                  / max(1, cv2.countNonZero(mask))
         return s / len(f)
 
+    def _bloques_cubiertos(f):
+        """Bloques con >=3 de sus 5 columnas con circulo en la fila. Una fila de respuestas
+        cubre los 4; el texto del titulo (letras que Hough toma por circulos) cubre 1-2."""
+        n = 0
+        for sec in secs:
+            if sum(1 for cx in sec if any(abs(b[0] - cx) <= 8 for b in f)) >= 3:
+                n += 1
+        return n
+
     n_min_resp = len(secs) * 4
-    fre = [f for f in fv if len(f) >= n_min_resp or _fila_score(f) < HEADER_FILL_THR]
+    min_bloques = max(2, len(secs) - 1)
+    # Una fila densa (>= n_min_resp circulos) es de respuestas aunque tenga burbujas
+    # rellenas, que Hough no detecta y bajan los bloques cubiertos. El filtro de bloques
+    # solo aplica a las filas ralas (texto del titulo).
+    fre = [f for f in fv
+           if len(f) >= n_min_resp
+           or (_fila_score(f) < HEADER_FILL_THR and _bloques_cubiertos(f) >= min_bloques)]
     if not fre:
         return None
 
@@ -205,6 +325,15 @@ def _calibrar_grid(img_color, thresh):
     ug   = [g for g in gp2 if g <= 2 * mg]
     sp   = float(np.median(ug)) if ug else float(np.median(gp2))
     y0   = ys_d[0]
+    # Ajuste lineal sobre todas las filas detectadas: la mediana de saltos enteros
+    # (22 vs 21.7 real) acumula ~8 px de deriva al llegar a la fila 30.
+    # Indice por salto acumulado entre filas contiguas: round((y - y0) / sp) respecto de la
+    # primera acumula el error de `sp` (21.0 vs 21.6 real) y a mitad de tabla se salta una fila.
+    idx = [0]
+    for g in gp2:
+        idx.append(idx[-1] + max(1, round(g / sp)))
+    if len(set(idx)) >= 5:
+        sp, y0 = np.polyfit(idx, ys_d, 1)
     ys_grid = [round(y0 + i * sp) for i in range(N_FILAS)]
     return secs, ys_grid, avg_r
 
@@ -226,14 +355,16 @@ def _validar_grid(secs_r, ys_r, secs_p, ys_p):
             ys_r = [round(ys_r[idx0] + i * step_r) for i in range(N_FILAS)]
 
     # 2. Corregir cualquier bloque cuyo offset X se aleje de la mediana de los demas
-    x_offsets = [secs_r[i][0] - secs_p[i][0] for i in range(n)]
+    # (lineal en X: el scan puede tener otra escala que la plantilla, no solo desplazamiento)
     secs_r = list(secs_r)
     for i in range(n):
-        otros = [x_offsets[j] for j in range(n) if j != i]
-        if not otros:
+        idx_o = [j for j in range(n) if j != i]
+        if len(idx_o) < 2:
             continue
-        uniform_ox = float(np.median(otros))
-        expected_bi = round(secs_p[i][0] + uniform_ox)
+        px = [secs_p[j][0] for j in idx_o]
+        rx = [secs_r[j][0] for j in idx_o]
+        a, b = np.polyfit(px, rx, 1)
+        expected_bi = round(a * secs_p[i][0] + b)
         if abs(secs_r[i][0] - expected_bi) > 12:
             b_steps = [np.median([secs_r[j][k + 1] - secs_r[j][k] for k in range(4)])
                        for j in range(n) if j != i]
@@ -250,8 +381,67 @@ CODIGO_XS_PLANTILLA = [289, 313, 338, 362, 386, 411, 435, 459]
 CODIGO_YS_PLANTILLA = [341, 367, 393, 418, 443, 469, 494, 519, 544, 571]
 
 
+_TPL_CODIGO = None
+_TPL_CODIGO_BOX = (275, 329, 473, 585)   # x0, y0, x1, y1: solo burbujas (sin casillas manuscritas)
+_TPL_CODIGO_MIN_SCORE = 0.30
+
+
+def _tpl_codigo():
+    """Recorte del bloque de burbujas del CODIGO en la plantilla (cacheado)."""
+    global _TPL_CODIGO
+    if _TPL_CODIGO is None:
+        p = cv2.imread(str(PLANTILLA))
+        if p is None:
+            return None
+        gray = cv2.cvtColor(_redim(p), cv2.COLOR_BGR2GRAY)
+        x0, y0, x1, y1 = _TPL_CODIGO_BOX
+        _TPL_CODIGO = gray[y0:y1, x0:x1].copy()
+    return _TPL_CODIGO
+
+
+def _anclar_codigo(img_color):
+    """Desplazamiento (dx, dy) del bloque CODIGO del scan vs la plantilla, por template
+    matching. No depende de la afin de respuestas (que no encaja con este bloque) ni de
+    Hough (que detecta la caligrafia como circulos y corre y0 una fila). None si falla."""
+    tpl = _tpl_codigo()
+    if tpl is None:
+        return None
+    gray = cv2.cvtColor(img_color, cv2.COLOR_BGR2GRAY) if img_color.ndim == 3 else img_color
+    h, w = gray.shape[:2]
+    sx1, sy1 = int(w * 0.48), int(h * 0.75)
+    if sx1 < tpl.shape[1] or sy1 < tpl.shape[0]:
+        return None
+    res = cv2.matchTemplate(gray[:sy1, :sx1], tpl, cv2.TM_CCOEFF_NORMED)
+    _, score, _, loc = cv2.minMaxLoc(res)
+    if score < _TPL_CODIGO_MIN_SCORE:
+        return None
+    return loc[0] - _TPL_CODIGO_BOX[0], loc[1] - _TPL_CODIGO_BOX[1]
+
+
+def _top_recuadro_azul(img_color, cod_xs, y_desde, umbral=25, sostenido=8):
+    """Y donde empieza el recuadro azul de las burbujas del CODIGO (fondo blanco encima,
+    franjas azules dentro: azul - rojo salta de ~5 a ~50). None si el scan es de grises o
+    no hay un salto claro."""
+    if img_color.ndim != 3:
+        return None
+    x0, x1 = max(0, cod_xs[0] - 12), min(img_color.shape[1], cod_xs[-1] + 12)
+    azul = img_color[:, x0:x1, 0].astype(np.float32) - img_color[:, x0:x1, 2].astype(np.float32)
+    prof = cv2.blur(azul.mean(axis=1).reshape(-1, 1), (1, 5)).ravel()
+    for y in range(max(0, int(y_desde)), min(len(prof) - sostenido - 120, int(y_desde) + 160)):
+        if prof[y] >= umbral and prof[y:y + sostenido].min() >= umbral and prof[y + 8:y + 120].mean() >= umbral:
+            return y
+    return None
+
+
 def _detectar_codigo_grid(img_color, hint_xs=None, hint_ys=None):
     h, w = img_color.shape[:2]
+    # Ancla por plantilla: sustituye al hint del llamador (derivado de la grilla de respuestas)
+    anc = _anclar_codigo(img_color)
+    y0_pred = None
+    if anc is not None:
+        hint_xs = [x + anc[0] for x in CODIGO_XS_PLANTILLA]
+        hint_ys = [y + anc[1] for y in CODIGO_YS_PLANTILLA]
+        y0_pred = hint_ys[0]
     if hint_ys is not None:
         y0 = max(0, int(min(hint_ys)) - 30)
         y1 = min(h, int(max(hint_ys)) + 30)
@@ -360,7 +550,16 @@ def _detectar_codigo_grid(img_color, hint_xs=None, hint_ys=None):
 
     # Probar y0 en pasos de 1 px y contar matches en grid 8x10.
     mejor_y0 = None
-    for y0_int in range(int(y_min) - 5, int(y_max - 9 * sp) + 6):
+    rango = range(int(y_min) - 5, int(y_max - 9 * sp) + 6)
+    if y0_pred is not None:
+        # y0 solo puede ser la fila 0 real: +-media fila alrededor del ancla.
+        rango = range(int(y0_pred - sp / 2), int(y0_pred + sp / 2) + 1)
+    top = _top_recuadro_azul(img_color, cod_xs, y_min - 40)
+    if top is not None:
+        # La fila 0 queda justo bajo el borde del recuadro. Sin esto, la caligrafia de
+        # encima (que Hough toma por circulos) empata con la fila 0 y se corre una fila.
+        rango = range(int(top + 0.25 * sp), int(top + 0.95 * sp) + 1)
+    for y0_int in rango:
         hits = 0
         for k in range(10):
             yk = y0_int + k * sp
@@ -378,6 +577,28 @@ def _detectar_codigo_grid(img_color, hint_xs=None, hint_ys=None):
 
     avg_r = max(4, round(float(np.mean([b[2] for b in todos]))))
     return cod_xs, ys_grid, avg_r
+
+
+def _leer_codigo(img, gray, plantilla_gray, marcas_cod, cod_xs, cod_ys, cod_r, anclar):
+    """Lee los 8 digitos del CODIGO. Con anclar=True la plantilla se alinea con el bloque
+    del codigo (template matching) en vez de usar la afin de las respuestas: esa afin deja
+    ruido de fondo alto (0.2-0.35) y las marcas debiles caian bajo el umbral ('?')."""
+    marcas, r = [marcas_cod], cod_r
+    if anclar:
+        anc = _anclar_codigo(img)
+        if anc is not None:
+            M = np.float32([[1, 0, anc[0]], [0, 1, anc[1]]])
+            marcas = _marcas_desplazadas(plantilla_gray, M, gray, caja=_TPL_CODIGO_BOX)
+            r = AVG_R
+
+    digitos = []
+    for cx in cod_xs:
+        scores_d = [_score_burbuja(marcas, cx, cy, r) for cy in cod_ys]
+        mejor_ri = int(np.argmax(scores_d))
+        top_d    = scores_d[mejor_ri]
+        seg_d    = sorted(scores_d, reverse=True)[1]
+        digitos.append(str(mejor_ri) if top_d >= DIFF_THR and (top_d - seg_d) >= DIFF_DELTA else "?")
+    return "".join(digitos)
 
 
 # ---------- verificacion de orientacion ----------
@@ -437,9 +658,6 @@ def _process_bloques(img, gray, thresh_resp, plantilla_gray, secs_p, ys_p, calib
         secs_r.append([round(cx + ox_i) for cx in base_sec])
         ys_r_list.append([round(y + oy_i) for y in base_ys])
 
-    h_img, w_img = gray.shape
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-
     # Marcas por bloque: M_auto como base + offset fino por bloque
     marcas_list = []
     for i in range(n):
@@ -449,11 +667,9 @@ def _process_bloques(img, gray, thresh_resp, plantilla_gray, secs_p, ys_p, calib
         M_i = M_auto.copy()
         M_i[0, 2] += ox_i
         M_i[1, 2] += oy_i
-        pa = cv2.warpAffine(plantilla_gray, M_i, (w_img, h_img),
-                            flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-        diff = cv2.subtract(pa, gray)
-        _, marc = cv2.threshold(diff, 40, 255, cv2.THRESH_BINARY)
-        marcas_list.append(cv2.morphologyEx(marc, cv2.MORPH_OPEN, kernel))
+        marcas_list.append(_marcas_desplazadas(plantilla_gray, M_i, gray))
+        if i == 0:
+            marcas_cod = _marca_simple(plantilla_gray, M_i, gray)
 
     avg_r = AVG_R
     answers = {}
@@ -463,11 +679,7 @@ def _process_bloques(img, gray, thresh_resp, plantilla_gray, secs_p, ys_p, calib
             q = si * N_FILAS + ri + 1
             scores = []
             for cx in sxs:
-                mask = np.zeros(marcas.shape, np.uint8)
-                cv2.circle(mask, (cx, ry), max(avg_r, 4), 255, -1)
-                filled = cv2.countNonZero(cv2.bitwise_and(marcas, marcas, mask=mask))
-                total  = cv2.countNonZero(mask)
-                scores.append(filled / total if total else 0.0)
+                scores.append(_score_burbuja(marcas, cx, ry, avg_r))
             mejor_oi = int(np.argmax(scores))
             top      = scores[mejor_oi]
             segundo  = sorted(scores, reverse=True)[1]
@@ -490,25 +702,14 @@ def _process_bloques(img, gray, thresh_resp, plantilla_gray, secs_p, ys_p, calib
         # y desplaza el codigo varias columnas).
         cod_xs = [round(x + cod_ox) for x in cod_det[0]]
         cod_ys = [round(y + cod_oy) for y in cod_det[1]]
+        cod_r = cod_det[2]
     else:
+        cod_r = AVG_R
         cod_xs = [round(_aplicar_M(x, CODIGO_YS_PLANTILLA[0])[0] + cod_ox) for x in CODIGO_XS_PLANTILLA]
         cod_ys = [round(_aplicar_M(CODIGO_XS_PLANTILLA[0], y)[1] + cod_oy) for y in CODIGO_YS_PLANTILLA]
-    marcas_cod = marcas_list[0]
 
-    digitos = []
-    for cx in cod_xs:
-        scores_d = []
-        for cy in cod_ys:
-            mask = np.zeros(marcas_cod.shape, np.uint8)
-            cv2.circle(mask, (cx, cy), max(AVG_R, 4), 255, -1)
-            filled = cv2.countNonZero(cv2.bitwise_and(marcas_cod, marcas_cod, mask=mask))
-            total  = cv2.countNonZero(mask)
-            scores_d.append(filled / total if total else 0.0)
-        mejor_ri = int(np.argmax(scores_d))
-        top_d    = scores_d[mejor_ri]
-        seg_d    = sorted(scores_d, reverse=True)[1]
-        digitos.append(str(mejor_ri) if top_d >= DIFF_THR and (top_d - seg_d) >= DIFF_DELTA else None)
-    codigo = "".join(d if d is not None else "?" for d in digitos)
+    codigo = _leer_codigo(img, gray, plantilla_gray, marcas_cod,
+                          cod_xs, cod_ys, cod_r, anclar=cod_det is not None)
 
     return {k: answers[k] for k in sorted(answers)}, codigo
 
@@ -569,18 +770,8 @@ def process(img, plantilla_info, calib=None):
 
         M = _estimar_afin(secs_p, ys_p, secs_r, ys_r)
 
-    h_img, w_img = gray.shape
-    plantilla_alineada = cv2.warpAffine(
-        plantilla_gray, M, (w_img, h_img),
-        flags=cv2.INTER_LINEAR,
-        borderMode=cv2.BORDER_REPLICATE
-    )
-
-    diff = cv2.subtract(plantilla_alineada, gray)
-    _, marcas = cv2.threshold(diff, 40, 255, cv2.THRESH_BINARY)
-
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-    marcas = cv2.morphologyEx(marcas, cv2.MORPH_OPEN, kernel)
+    marcas = _marcas_desplazadas(plantilla_gray, M, gray)
+    marcas_cod = _marca_simple(plantilla_gray, M, gray)
 
     answers = {}
     for ri, ry in enumerate(ys_r):
@@ -588,11 +779,7 @@ def process(img, plantilla_info, calib=None):
             q = si * N_FILAS + ri + 1
             scores = []
             for cx in sxs:
-                mask = np.zeros(marcas.shape, np.uint8)
-                cv2.circle(mask, (cx, ry), max(avg_r, 4), 255, -1)
-                filled = cv2.countNonZero(cv2.bitwise_and(marcas, marcas, mask=mask))
-                total  = cv2.countNonZero(mask)
-                scores.append(filled / total if total else 0.0)
+                scores.append(_score_burbuja(marcas, cx, ry, avg_r))
 
             mejor_oi = int(np.argmax(scores))
             top      = scores[mejor_oi]
@@ -623,20 +810,8 @@ def process(img, plantilla_info, calib=None):
 
     if cod_cal is not None:
         cod_xs, cod_ys, cod_r = cod_cal
-        digitos = []
-        for cx in cod_xs:
-            scores_d = []
-            for cy in cod_ys:
-                mask = np.zeros(marcas.shape, np.uint8)
-                cv2.circle(mask, (cx, cy), max(cod_r, 4), 255, -1)
-                filled = cv2.countNonZero(cv2.bitwise_and(marcas, marcas, mask=mask))
-                total  = cv2.countNonZero(mask)
-                scores_d.append(filled / total if total else 0.0)
-            mejor_ri = int(np.argmax(scores_d))
-            top_d    = scores_d[mejor_ri]
-            seg_d    = sorted(scores_d, reverse=True)[1]
-            digitos.append(str(mejor_ri) if top_d >= DIFF_THR and (top_d - seg_d) >= DIFF_DELTA else None)
-        codigo = "".join(d if d is not None else "?" for d in digitos)
+        codigo = _leer_codigo(img, gray, plantilla_gray, marcas_cod,
+                              cod_xs, cod_ys, cod_r, anclar=calib is None)
     else:
         codigo = None
 

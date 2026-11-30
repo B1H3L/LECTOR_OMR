@@ -156,8 +156,8 @@ def _procesar_archivo(nombre, datos, cancel_flag, reg_executor, on_progress=None
         else:
             if not datos:
                 return [{"archivo": nombre, "ok": False, "error": "Archivo vacío"}]
-            if len(datos) > TAMANO_MAX_BYTES:
-                return [{"archivo": nombre, "ok": False, "error": "Archivo demasiado grande (max 20 MB)"}]
+            if len(datos) > TAMANO_MAX_BYTES_PDF:
+                return [{"archivo": nombre, "ok": False, "error": "Archivo demasiado grande (max 150 MB)"}]
             if on_progress:
                 on_progress({"fase": "conversion", "pagina_actual": 0, "total_paginas": None})
             try:
@@ -342,7 +342,10 @@ def calibrar_preview():
 
     if not datos:
         return jsonify({"ok": False, "error": "Archivo vacío"}), 400
-    if len(datos) > TAMANO_MAX_BYTES:
+    if ext in EXTENSIONES_PDF:
+        if len(datos) > TAMANO_MAX_BYTES_PDF:
+            return jsonify({"ok": False, "error": "Archivo demasiado grande (max 150 MB)"}), 400
+    elif len(datos) > TAMANO_MAX_BYTES:
         return jsonify({"ok": False, "error": "Archivo demasiado grande (max 20 MB)"}), 400
 
     if ext in EXTENSIONES_PDF:
@@ -511,8 +514,27 @@ def calibrar_debug():
         else:
             c_ox = float(np.median(all_ox)) if all_ox else 0.0
             c_oy = float(np.median(all_oy)) if all_oy else 0.0
-        cod_xs = [round(x + c_ox) for x in omr.CODIGO_XS_PLANTILLA]
-        cod_ys = [round(y + c_oy) for y in omr.CODIGO_YS_PLANTILLA]
+        # Igual que _process_bloques: grid del codigo detectado directo en el scan
+        # (la afin de respuestas desplaza el codigo), plantilla como fallback.
+        gray_c = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        thresh_c = cv2.adaptiveThreshold(
+            gray_c, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+            cv2.THRESH_BINARY_INV, 35, 10
+        )
+        cal_c = omr._calibrar_grid(img, thresh_c)
+        hint_ys = list(omr.CODIGO_YS_PLANTILLA)
+        if cal_c is not None:
+            sa, ya = omr._validar_grid(cal_c[0], cal_c[1], secs_p, ys_p)
+            M_c = omr._estimar_afin(secs_p, ys_p, sa, ya)
+            hint_ys = [M_c[1,0]*omr.CODIGO_XS_PLANTILLA[0] + M_c[1,1]*y + M_c[1,2]
+                       for y in omr.CODIGO_YS_PLANTILLA]
+        cod_det = omr._detectar_codigo_grid(img, hint_ys=hint_ys)
+        if cod_det is not None:
+            cod_xs = [round(x + c_ox) for x in cod_det[0]]
+            cod_ys = [round(y + c_oy) for y in cod_det[1]]
+        else:
+            cod_xs = [round(x + c_ox) for x in omr.CODIGO_XS_PLANTILLA]
+            cod_ys = [round(y + c_oy) for y in omr.CODIGO_YS_PLANTILLA]
     elif calib is not None:
         ox = float(calib.get("offset_x", 0))
         oy = float(calib.get("offset_y", 0))

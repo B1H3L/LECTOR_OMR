@@ -12,7 +12,7 @@
 
     ---
 
-    Construida con **Flask**, expone endpoints `POST /procesar` y `POST /procesar_async` para integrarse fácilmente con cualquier sistema externo (LMS, plataformas educativas, apps móviles). Acepta imágenes sueltas o múltiples archivos en una sola petición, valida extensiones y límites de tamaño (máx. 20 MB) y devuelve JSON estructurado con las respuestas detectadas.
+    Construida con **Flask**, expone endpoints `POST /procesar` y `POST /procesar_async` para integrarse fácilmente con cualquier sistema externo (LMS, plataformas educativas, apps móviles). Acepta imágenes sueltas o múltiples archivos en una sola petición, valida extensiones y límites de tamaño (máx. 20 MB por imagen, 150 MB por PDF) y devuelve JSON estructurado con las respuestas detectadas.
 
 -   :material-file-pdf-box:{ .lg .middle } **Soporte PDF nativo**
 

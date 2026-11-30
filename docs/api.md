@@ -54,7 +54,7 @@ Convierte la primera página de un PDF (o una imagen) a PNG en base64 para previ
 *Uno de los dos es obligatorio.
 
 **Formatos soportados:** `.jpg`, `.jpeg`, `.png`, `.bmp`, `.tiff`, `.tif`, `.webp`, `.pdf`  
-**Tamaño máximo:** 20 MB
+**Tamaño máximo:** 20 MB imágenes, 150 MB PDF
 
 ### Response `200 OK`
 
@@ -186,7 +186,7 @@ Procesa uno o más archivos (imágenes o PDFs) de forma **síncrona** y devuelve
 *Al menos `imagenes[]`/`imagen` o `conversion_id` es obligatorio.
 
 **Formatos soportados:** `.jpg`, `.jpeg`, `.png`, `.bmp`, `.tiff`, `.tif`, `.webp`, `.pdf`  
-**Tamaño máximo:** 20 MB por archivo
+**Tamaño máximo:** 20 MB por imagen, 150 MB por PDF
 
 ### Response `200 OK`
 
@@ -488,7 +488,7 @@ Cuando una imagen no puede procesarse, su entrada en `resultados` tendrá `ok: f
 | `"No se detecto un formulario valido"` | La imagen no contiene una hoja OMR reconocible |
 | `"ALINEACION ERRONEA — suba la imagen correctamente (rotada N°)"` | El formulario está girado; súbelo en orientación landscape |
 | `"No se pudo decodificar la imagen"` | El archivo está corrupto o no es una imagen válida |
-| `"Archivo demasiado grande (max 20 MB)"` | El archivo supera el límite de 20 MB |
+| `"Archivo demasiado grande (max 20 MB)"` / `"(max 150 MB)"` | La imagen supera 20 MB o el PDF supera 150 MB |
 | `"El PDF no contiene páginas"` | El PDF está vacío o dañado |
 | `"Tipo de archivo no soportado: '.ext'"` | Extensión no soportada |
 
