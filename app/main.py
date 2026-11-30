@@ -86,8 +86,7 @@ def _puntos_referencia(secs, ys_grid):
     ])
 
 def _estimar_afin(secs_p, ys_p, secs_r, ys_r):
-    """Affine template→scan usando 4 bloques × 5 cols × 2 filas (40 pts, RANSAC).
-    Reduce error acumulativo en B3 vs getAffineTransform(3 pts)."""
+    """Transformación afín plantilla→scan estimada con RANSAC."""
     n = min(len(secs_p), len(secs_r))
     src, dst = [], []
     for ri in [0, len(ys_p) - 1]:
@@ -107,24 +106,12 @@ def _estimar_afin(secs_p, ys_p, secs_r, ys_r):
     return M
 
 
-# def _alinear_plantilla_a_respuesta(plantilla_gray, pts_plantilla,
-#                                    pts_respuesta, shape_destino):
-#     M = cv2.getAffineTransform(pts_plantilla, pts_respuesta)
-#     h, w = shape_destino
-#     return cv2.warpAffine(
-#         plantilla_gray, M, (w, h),
-#         flags=cv2.INTER_LINEAR,
-#         borderMode=cv2.BORDER_REPLICATE
-#     )
-
-
 # ---------- preprocesamiento del scan ----------
 
 _clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
 
 def _normalizar_scan(gray):
-    """CLAHE: normaliza contraste local del scan.
-    Hace que marcas débiles (ej. JPEG lovepdf) produzcan diff más fuerte."""
+    """Normaliza el contraste local (CLAHE) para reforzar marcas débiles."""
     return _clahe.apply(gray)
 
 
@@ -132,11 +119,7 @@ _CAJA_RESP = (800, 235, 1460, 940)   # grilla de respuestas en coords de plantil
 
 
 def _ajuste_brillo(pa, gray, caja, M):
-    """(a, b) tal que gray ~ a*pa + b sobre la caja, ajuste lineal robusto (descarta el
-    10% de peores residuos, que son las marcas). CLAHE estira el contraste del scan distinto
-    que el de la plantilla: en scans muy blancos las franjas grises quedan ~60 niveles mas
-    oscuras que en la plantilla, mas que el umbral de marca (40), y filas enteras salian
-    marcadas. Devuelve (1, 0) si no se puede ajustar."""
+    """Ajuste robusto gray ~ a*pa + b sobre la caja; (1, 0) si no es posible."""
     h, w = gray.shape
     x0, y0, x1, y1 = caja
     pts = cv2.transform(np.float32([[[x0, y0], [x1, y0], [x0, y1], [x1, y1]]]), M)[0]
@@ -160,10 +143,7 @@ def _ajuste_brillo(pa, gray, caja, M):
 
 
 def _marcas_desplazadas(plantilla_gray, M, gray, sh=1, caja=_CAJA_RESP):
-    """Mascaras de marca (plantilla - scan) con la plantilla movida +-sh px.
-    El anillo de una burbuja vacia mal alineado 1-2 px aparece como 'marca';
-    una marca real aparece en todos los desplazamientos. Ver _score_burbuja.
-    `caja` (coords de plantilla) es la zona donde se iguala el brillo plantilla-scan."""
+    """Máscaras de marca con la plantilla desplazada ±sh px, para descartar anillos mal alineados."""
     h, w = gray.shape
     pl = _normalizar_scan(plantilla_gray)   # misma normalizacion que el scan
     pa0 = cv2.warpAffine(pl, M, (w, h), flags=cv2.INTER_LINEAR,
@@ -185,8 +165,7 @@ def _marcas_desplazadas(plantilla_gray, M, gray, sh=1, caja=_CAJA_RESP):
 
 
 def _marca_simple(plantilla_gray, M, gray):
-    """Mascara de marca original (plantilla cruda - scan, un solo alineado). Se usa
-    solo para leer el CODIGO, que no pasa por el esquema de desplazamientos."""
+    """Máscara de marca con un solo alineado; se usa para leer el código."""
     h, w = gray.shape
     pa = cv2.warpAffine(plantilla_gray, M, (w, h), flags=cv2.INTER_LINEAR,
                         borderMode=cv2.BORDER_REPLICATE)
@@ -212,14 +191,9 @@ def _score_burbuja(marcas, cx, cy, r):
 # ---------- calibracion de grid ----------
 
 def _elegir_bloques(cands):
-    """Elige 4 grupos de 5 columnas sin solapar. Los bloques del formulario estan
-    equiespaciados: se exige separacion de inicios regular y gana la combinacion con
-    mas circulos detectados (evita tomar B..E + numero de pregunta del bloque
-    siguiente, que Hough detecta como circulo, en vez de A..E)."""
+    """Elige 4 bloques de 5 columnas equiespaciados y sin solapar."""
     from itertools import combinations
-    # Primero separacion casi perfecta (los bloques reales dan var < 5); el umbral laxo
-    # queda de respaldo. Con solo var <= 100 ganaba una combinacion irregular con mas
-    # circulos (dos bloques corridos una columna, var ~95) sobre la correcta.
+    # Primero exige separación casi regular; el umbral laxo es respaldo.
     for max_var in (36, 100):
         mejor, mejor_k = None, None
         for combo in combinations(cands, 4):
@@ -293,8 +267,7 @@ def _calibrar_grid(img_color, thresh):
         return s / len(f)
 
     def _bloques_cubiertos(f):
-        """Bloques con >=3 de sus 5 columnas con circulo en la fila. Una fila de respuestas
-        cubre los 4; el texto del titulo (letras que Hough toma por circulos) cubre 1-2."""
+        """Bloques con al menos 3 de sus 5 columnas presentes en la fila."""
         n = 0
         for sec in secs:
             if sum(1 for cx in sec if any(abs(b[0] - cx) <= 8 for b in f)) >= 3:
@@ -303,9 +276,7 @@ def _calibrar_grid(img_color, thresh):
 
     n_min_resp = len(secs) * 4
     min_bloques = max(2, len(secs) - 1)
-    # Una fila densa (>= n_min_resp circulos) es de respuestas aunque tenga burbujas
-    # rellenas, que Hough no detecta y bajan los bloques cubiertos. El filtro de bloques
-    # solo aplica a las filas ralas (texto del titulo).
+    # El filtro por bloques solo aplica a filas ralas (p. ej. texto del título).
     fre = [f for f in fv
            if len(f) >= n_min_resp
            or (_fila_score(f) < HEADER_FILL_THR and _bloques_cubiertos(f) >= min_bloques)]
@@ -325,10 +296,7 @@ def _calibrar_grid(img_color, thresh):
     ug   = [g for g in gp2 if g <= 2 * mg]
     sp   = float(np.median(ug)) if ug else float(np.median(gp2))
     y0   = ys_d[0]
-    # Ajuste lineal sobre todas las filas detectadas: la mediana de saltos enteros
-    # (22 vs 21.7 real) acumula ~8 px de deriva al llegar a la fila 30.
-    # Indice por salto acumulado entre filas contiguas: round((y - y0) / sp) respecto de la
-    # primera acumula el error de `sp` (21.0 vs 21.6 real) y a mitad de tabla se salta una fila.
+    # Índice acumulado entre filas contiguas y ajuste lineal para evitar deriva vertical.
     idx = [0]
     for g in gp2:
         idx.append(idx[-1] + max(1, round(g / sp)))
@@ -339,23 +307,19 @@ def _calibrar_grid(img_color, thresh):
 
 
 def _validar_grid(secs_r, ys_r, secs_p, ys_p):
-    """Corrige errores comunes de _calibrar_grid:
-    - Filas extra detectadas encima del area de respuestas (Y inicio muy alto)
-    - Posicion incorrecta de cualquier bloque en X (usa el resto como referencia confiable)
-    """
+    """Corrige filas extra sobre las respuestas y bloques desplazados en X."""
     n = len(secs_p)
     if len(secs_r) != n or len(ys_r) < 5:
         return secs_r, ys_r
 
-    # 1. Corregir Y: si hay filas extra arriba del area de respuestas
+    # Filas extra sobre el área de respuestas
     step_r = float(np.median([ys_r[i + 1] - ys_r[i] for i in range(min(5, len(ys_r) - 1))]))
     if step_r > 0:
         idx0 = min(range(len(ys_r)), key=lambda k: abs(ys_r[k] - ys_p[0]))
         if idx0 > 0 and abs(ys_r[idx0] - ys_p[0]) <= step_r:
             ys_r = [round(ys_r[idx0] + i * step_r) for i in range(N_FILAS)]
 
-    # 2. Corregir cualquier bloque cuyo offset X se aleje de la mediana de los demas
-    # (lineal en X: el scan puede tener otra escala que la plantilla, no solo desplazamiento)
+    # Bloques desplazados en X (ajuste lineal: la escala del scan puede variar)
     secs_r = list(secs_r)
     for i in range(n):
         idx_o = [j for j in range(n) if j != i]
@@ -400,9 +364,7 @@ def _tpl_codigo():
 
 
 def _anclar_codigo(img_color):
-    """Desplazamiento (dx, dy) del bloque CODIGO del scan vs la plantilla, por template
-    matching. No depende de la afin de respuestas (que no encaja con este bloque) ni de
-    Hough (que detecta la caligrafia como circulos y corre y0 una fila). None si falla."""
+    """Desplazamiento (dx, dy) del bloque CODIGO por template matching; None si falla."""
     tpl = _tpl_codigo()
     if tpl is None:
         return None
@@ -419,9 +381,7 @@ def _anclar_codigo(img_color):
 
 
 def _top_recuadro_azul(img_color, cod_xs, y_desde, umbral=25, sostenido=8):
-    """Y donde empieza el recuadro azul de las burbujas del CODIGO (fondo blanco encima,
-    franjas azules dentro: azul - rojo salta de ~5 a ~50). None si el scan es de grises o
-    no hay un salto claro."""
+    """Y donde empieza el recuadro azul del CODIGO; None si no se detecta."""
     if img_color.ndim != 3:
         return None
     x0, x1 = max(0, cod_xs[0] - 12), min(img_color.shape[1], cod_xs[-1] + 12)
@@ -435,7 +395,7 @@ def _top_recuadro_azul(img_color, cod_xs, y_desde, umbral=25, sostenido=8):
 
 def _detectar_codigo_grid(img_color, hint_xs=None, hint_ys=None):
     h, w = img_color.shape[:2]
-    # Ancla por plantilla: sustituye al hint del llamador (derivado de la grilla de respuestas)
+    # El ancla por plantilla tiene prioridad sobre el hint del llamador.
     anc = _anclar_codigo(img_color)
     y0_pred = None
     if anc is not None:
@@ -470,7 +430,7 @@ def _detectar_codigo_grid(img_color, hint_xs=None, hint_ys=None):
                 clusters.append([v])
         return sorted(round(sum(c) / len(c)) for c in clusters)
 
-    #  Tomar solo columnas X que tengan >=7 circulos (descarta texto/ruido).
+    # Tomar solo columnas X que tengan >=7 circulos (descarta texto/ruido).
     xs_all = _agr([b[0] for b in todos], 8)
     xs_dens = []  # [(cx, n_filas, [ys])]
     for cx in xs_all:
@@ -478,7 +438,7 @@ def _detectar_codigo_grid(img_color, hint_xs=None, hint_ys=None):
         if len(ys_c) >= 7:
             xs_dens.append((cx, len(ys_c), ys_c))
 
-    #  Buscar 8 columnas con espaciado uniforme.
+    # Buscar 8 columnas con espaciado uniforme.
     xs_dens.sort(key=lambda t: t[0])
 
     if len(xs_dens) < 8:
@@ -535,7 +495,6 @@ def _detectar_codigo_grid(img_color, hint_xs=None, hint_ys=None):
         return None
     sp = float(np.median(gaps_pool))
 
-    # Reunir Y por columna (set).
     ys_set_por_col = []
     for cx in cod_xs:
         ys_set_por_col.append(sorted(b[1] for b in todos if abs(b[0] - cx) <= 10))
@@ -556,8 +515,7 @@ def _detectar_codigo_grid(img_color, hint_xs=None, hint_ys=None):
         rango = range(int(y0_pred - sp / 2), int(y0_pred + sp / 2) + 1)
     top = _top_recuadro_azul(img_color, cod_xs, y_min - 40)
     if top is not None:
-        # La fila 0 queda justo bajo el borde del recuadro. Sin esto, la caligrafia de
-        # encima (que Hough toma por circulos) empata con la fila 0 y se corre una fila.
+        # La fila 0 queda justo bajo el borde del recuadro azul.
         rango = range(int(top + 0.25 * sp), int(top + 0.95 * sp) + 1)
     for y0_int in rango:
         hits = 0
@@ -580,9 +538,7 @@ def _detectar_codigo_grid(img_color, hint_xs=None, hint_ys=None):
 
 
 def _leer_codigo(img, gray, plantilla_gray, marcas_cod, cod_xs, cod_ys, cod_r, anclar):
-    """Lee los 8 digitos del CODIGO. Con anclar=True la plantilla se alinea con el bloque
-    del codigo (template matching) en vez de usar la afin de las respuestas: esa afin deja
-    ruido de fondo alto (0.2-0.35) y las marcas debiles caian bajo el umbral ('?')."""
+    """Lee los 8 dígitos del código. Con anclar=True alinea la plantilla sobre el propio bloque."""
     marcas, r = [marcas_cod], cod_r
     if anclar:
         anc = _anclar_codigo(img)
@@ -604,18 +560,14 @@ def _leer_codigo(img, gray, plantilla_gray, marcas_cod, cod_xs, cod_ys, cod_r, a
 # ---------- verificacion de orientacion ----------
 
 def _verificar_orientacion(img_gray, plantilla_gray):
-    """
-    Los formularios deben llegar en landscape (ancho > alto), igual que la plantilla.
-    Si la imagen llega en portrait (alto > ancho) esta girada 90 o 270 grados.
-    Devuelve 90, 270 o 0 (correcto).
-    """
+    """Devuelve 0 si la imagen es horizontal; 90 o 270 si está girada."""
     h_img, w_img = img_gray.shape[:2]
     if w_img >= h_img:
-        return 0  # landscape o cuadrada: correcto
+        return 0
 
-    # Portrait → esta girada. Determinar 90 o 270 por correlacion con miniatura
+    # Vertical: decidir entre 90 y 270 por correlación con la plantilla
     h_plt, w_plt = plantilla_gray.shape[:2]
-    W, H = max(w_plt, h_plt), min(w_plt, h_plt)  # miniatura landscape
+    W, H = max(w_plt, h_plt), min(w_plt, h_plt)
     tmpl = cv2.resize(plantilla_gray, (W, H)).astype(np.float32)
     r90  = cv2.resize(cv2.rotate(img_gray, cv2.ROTATE_90_CLOCKWISE),        (W, H)).astype(np.float32)
     r270 = cv2.resize(cv2.rotate(img_gray, cv2.ROTATE_90_COUNTERCLOCKWISE), (W, H)).astype(np.float32)
@@ -627,14 +579,10 @@ def _verificar_orientacion(img_gray, plantilla_gray):
 # ---------- proceso principal ----------
 
 def _process_bloques(img, gray, thresh_resp, plantilla_gray, secs_p, ys_p, calib):
-    """Calibración por bloques: cada sección tiene su propio offset_x/offset_y.
-    La auto-detección siempre se ejecuta como base; el offset del usuario es fine-tuning
-    encima de las posiciones auto-detectadas, no del template."""
+    """Calibración por bloques: offset manual sobre las posiciones auto-detectadas."""
     n = len(secs_p)
     bloques = calib["bloques"]
 
-    # Auto-detección SIEMPRE: es la base más precisa. El offset del usuario
-    # es relativo a lo que vio en la UI (posiciones auto-detectadas), no al template.
     cal_auto = _calibrar_grid(img, thresh_resp)
     if cal_auto is not None:
         sa, ya, ra = cal_auto
@@ -649,7 +597,6 @@ def _process_bloques(img, gray, thresh_resp, plantilla_gray, secs_p, ys_p, calib
         base_secs, base_ys = list(secs_p), list(ys_p)
         M_auto = np.float32([[1, 0, 0], [0, 1, 0]])
 
-    # Construir secs_r y ys_r: auto-detectado + offset fino del usuario
     secs_r, ys_r_list = [], []
     for i, base_sec in enumerate(base_secs):
         bl = bloques[i] if i < len(bloques) else None
@@ -688,7 +635,7 @@ def _process_bloques(img, gray, thresh_resp, plantilla_gray, secs_p, ys_p, calib
             else:
                 answers[q] = None
 
-    # CODIGO: usar M_auto como base + offset fino propio si existe
+    # Código: M_auto más offset propio opcional
     cod_calib = calib.get("codigo") if isinstance(calib.get("codigo"), dict) else None
     cod_ox = float(cod_calib.get("offset_x", 0)) if cod_calib is not None else 0.0
     cod_oy = float(cod_calib.get("offset_y", 0)) if cod_calib is not None else 0.0
@@ -698,8 +645,7 @@ def _process_bloques(img, gray, thresh_resp, plantilla_gray, secs_p, ys_p, calib
     hint_ys = [_aplicar_M(CODIGO_XS_PLANTILLA[0], y)[1] for y in CODIGO_YS_PLANTILLA]
     cod_det = _detectar_codigo_grid(img, hint_ys=hint_ys)
     if cod_det is not None:
-        # Grid detectado directo en el scan (M_auto sale de la grilla de respuestas
-        # y desplaza el codigo varias columnas).
+        # Se prefiere el grid detectado: M_auto desplaza el código.
         cod_xs = [round(x + cod_ox) for x in cod_det[0]]
         cod_ys = [round(y + cod_oy) for y in cod_det[1]]
         cod_r = cod_det[2]
@@ -715,9 +661,11 @@ def _process_bloques(img, gray, thresh_resp, plantilla_gray, secs_p, ys_p, calib
 
 
 def process(img, plantilla_info, calib=None):
-    """plantilla_info = (plantilla_gray, secs_p, ys_p).
-    calib = {"offset_x": float, "offset_y": float} — desplazamiento en px del scan vs plantilla.
-    El scan se fuerza al mismo tamano que la plantilla antes de procesar."""
+    """Lee respuestas y código de una imagen.
+
+    plantilla_info = (gray, secs, ys); calib = offsets manuales opcionales.
+    Devuelve (respuestas, codigo).
+    """
     plantilla_gray, secs_p, ys_p = plantilla_info
 
     img = _redim(img)
@@ -740,7 +688,6 @@ def process(img, plantilla_info, calib=None):
 
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
 
-    # Verificar orientacion ANTES de procesar (comparacion rapida por miniatura)
     angulo = _verificar_orientacion(gray, plantilla_gray)
     if angulo != 0:
         raise OrientacionErronea(angulo)
@@ -760,7 +707,6 @@ def process(img, plantilla_info, calib=None):
         avg_r  = AVG_R
         M      = np.float32([[1, 0, ox], [0, 1, oy]])
     else:
-        # Calibrar grid de la respuesta sobre su propio thresh.
         cal = _calibrar_grid(img, thresh_resp)
         if cal is None:
             return {}, None
@@ -790,7 +736,6 @@ def process(img, plantilla_info, calib=None):
             else:
                 answers[q] = None
 
-    # Leer CODIGO
     if calib is not None:
         cod_calib = calib.get("codigo") if isinstance(calib.get("codigo"), dict) else None
         if cod_calib is not None:

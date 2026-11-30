@@ -42,7 +42,6 @@ logging.basicConfig(level=logging.INFO, handlers=[_file_handler, _console_handle
 log = logging.getLogger(__name__)
 
 
-# Captura excepciones que matan el proceso (crashes inesperados)
 def _hook_excepciones(tipo, valor, tb):
     log.critical("PROCESO CAÍDO — excepción no capturada:\n%s",
                  "".join(traceback.format_exception(tipo, valor, tb)))
@@ -50,7 +49,6 @@ def _hook_excepciones(tipo, valor, tb):
 sys.excepthook = _hook_excepciones
 
 
-# Captura señales de apagado (Ctrl+C, kill, systemd stop)
 def _hook_senal(sig, frame):
     log.warning("Servidor detenido por señal %s", signal.Signals(sig).name)
     sys.exit(0)
@@ -59,13 +57,11 @@ for _sig in (signal.SIGINT, signal.SIGTERM):
     try:
         signal.signal(_sig, _hook_senal)
     except (OSError, ValueError):
-        pass  
-# ---------------------------------------------------------------------------
+        pass
 
 app = Flask(__name__)
 
 
-# Registra todos los errores HTTP 4xx y 5xx en el log
 @app.after_request
 def _log_respuesta(response):
     if response.status_code >= 400:
@@ -75,7 +71,6 @@ def _log_respuesta(response):
     return response
 
 
-# Captura cualquier excepción no manejada dentro de Flask
 @app.errorhandler(Exception)
 def _error_no_manejado(exc):
     if isinstance(exc, HTTPException):
@@ -149,7 +144,6 @@ def _procesar_archivo(nombre, datos, cancel_flag, reg_executor, on_progress=None
         return [{"archivo": nombre, "ok": False,
                  "error": f"Tipo de archivo no soportado: '{ext}'"}]
 
-    # --- PDF: convertir cada página y procesar por separado ---
     if ext in EXTENSIONES_PDF:
         if imagenes_pre is not None:
             imagenes = imagenes_pre
@@ -315,7 +309,7 @@ def _leer_calib_request():
 
 @app.get("/plantilla")
 def get_plantilla():
-    """Devuelve base.png (redimensionada a 1584px) en base64 para uso del front en calibración."""
+    """Devuelve la plantilla en base64 para la calibración."""
     img_path = Path(__file__).resolve().parent.parent / "img" / "base.png"
     if not img_path.exists():
         return jsonify({"ok": False, "error": "Plantilla no encontrada"}), 404
@@ -395,7 +389,6 @@ def calibrar_preview():
             [[cx, ry] for ry in ys_r for cx in sxs]
             for sxs in secs_r
         ]
-        # Codigo: deteccion real
         M = omr._estimar_afin(secs_p, ys_p, secs_r, ys_r)
         hint_ys = [M[1,0]*omr.CODIGO_XS_PLANTILLA[0] + M[1,1]*y + M[1,2]
                    for y in omr.CODIGO_YS_PLANTILLA]
@@ -452,8 +445,7 @@ def calibrar_preview():
 
 @app.post("/calibrar/debug")
 def calibrar_debug():
-    """Devuelve la imagen anotada con los puntos exactos donde el sistema leerá las burbujas.
-    Usar para verificar visualmente que la calibración es correcta antes de procesar."""
+    """Devuelve la imagen anotada con los puntos de lectura."""
     archivo = request.files.get("archivo") or request.files.get("imagen")
     if archivo is None:
         return jsonify({"ok": False, "error": "Falta el archivo"}), 400
@@ -514,8 +506,7 @@ def calibrar_debug():
         else:
             c_ox = float(np.median(all_ox)) if all_ox else 0.0
             c_oy = float(np.median(all_oy)) if all_oy else 0.0
-        # Igual que _process_bloques: grid del codigo detectado directo en el scan
-        # (la afin de respuestas desplaza el codigo), plantilla como fallback.
+        # Mismo criterio que _process_bloques para el grid del código.
         gray_c = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         thresh_c = cv2.adaptiveThreshold(
             gray_c, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
@@ -579,8 +570,7 @@ def calibrar_debug():
 
 @app.post("/diagnostico")
 def diagnostico():
-    """Procesa una imagen y devuelve los scores crudos de cada burbuja para depuración.
-    Campos: archivo (imagen o PDF pág 1) + calibracion (JSON opcional)."""
+    """Devuelve los scores por burbuja para depuración."""
     archivo = request.files.get("archivo") or request.files.get("imagen")
     if archivo is None:
         return jsonify({"ok": False, "error": "Falta el archivo"}), 400
@@ -622,11 +612,9 @@ def diagnostico():
     thresh_resp = cv2.adaptiveThreshold(
         gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 35, 10)
 
-    # Resolver posiciones y marcas igual que process()
     if calib is not None and "bloques" in calib:
         bloques_raw = calib["bloques"]
         n = len(secs_p)
-        # Siempre auto-detectar como base (igual que _process_bloques)
         cal_auto = omr._calibrar_grid(img, thresh_resp)
         if cal_auto is not None:
             _sa, _ya, _ra = cal_auto
@@ -690,7 +678,6 @@ def diagnostico():
         _, marc = cv2.threshold(diff, 40, 255, cv2.THRESH_BINARY)
         marcas_list = [cv2.morphologyEx(marc, cv2.MORPH_OPEN, kernel)] * len(secs_p)
 
-    # Calcular scores por pregunta
     preguntas = []
     for si, (sxs, ys_r) in enumerate(zip(secs_r, ys_r_list)):
         marcas = marcas_list[si]
@@ -815,11 +802,11 @@ def _convertir_pdf_bg(conv_id, datos):
 
 
 _JPEG_PARAMS = [cv2.IMWRITE_JPEG_QUALITY, 85]
-_ANCHO_PREVIEW = 900  
+_ANCHO_PREVIEW = 900
 
 
 def _correr_job_pdf_imagenes(job_id, datos):
-    """Convierte PDF a JPEG en background sin tocar pdf_utils."""
+    """Convierte un PDF a JPEG en segundo plano."""
     import fitz
     import tempfile, os
 
@@ -859,7 +846,7 @@ def _correr_job_pdf_imagenes(job_id, datos):
 
     tmp = None
     try:
-        
+
         with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as f:
             f.write(datos)
             tmp = f.name
@@ -1108,7 +1095,6 @@ def resultado(job_id):
             "error": "El job fue cancelado por el cliente",
         }), 200
 
-    # estado == "listo"
     respuesta = dict(snapshot.get("respuesta") or {})
     respuesta["job_id"] = job_id
     respuesta["estado"] = "listo"
@@ -1117,7 +1103,7 @@ def resultado(job_id):
 
 @app.delete("/resultado/<job_id>")
 def cancelar_job(job_id):
-    """Cancela un job: señaliza el flag y mata todos los futuros pendientes al instante."""
+    """Cancela un job y sus tareas pendientes."""
     with _jobs_lock:
         job = _jobs.get(job_id)
         if job is None:
@@ -1135,11 +1121,9 @@ def cancelar_job(job_id):
         executores_lock = job.get("_executores_lock")
         executores_ref = job.get("_executores")
 
-    #  Avisar a todos los workers activos que deben abortar
     if cancel_flag:
         cancel_flag.set()
 
-    # Cancelar todos los futuros en cola y cerrar los executors inmediatamente
     if executores_lock is not None and executores_ref is not None:
         with executores_lock:
             snapshot = list(executores_ref)

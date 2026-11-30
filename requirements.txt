@@ -1,8 +1,5 @@
-# Compatible con Python 3.9+ (servidor de produccion usa 3.9)
-# headless: sin GUI, no requiere libGL en el servidor
 opencv-python-headless>=4.8
 numpy>=1.26
 flask>=3.0
 pymupdf>=1.24
-# Solo Linux/macOS, servidor de produccion (en Windows se usa `python app/api.py`)
 gunicorn>=21.2; sys_platform != "win32"

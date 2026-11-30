@@ -1,198 +1,40 @@
-# Instalación
+# Instalación y despliegue
 
-## Requisitos del sistema
+[Volver al inicio](../README.md)
 
-| Requisito | Versión mínima |
+## Requisitos
+
+| Requisito | Detalle |
 |---|---|
-| Python | 3.10+ |
-| pip | 22+ |
-| RAM | 512 MB recomendado |
-| SO | Windows, Linux, macOS |
+| Python | 3.9 o superior |
+| Sistema operativo | Windows, Linux o macOS |
+| Plantilla | `img/base.png`, incluida en el repositorio |
 
----
-
-## 1. Clonar el repositorio
+## Instalación
 
 ```bash
-git clone https://github.com/B1H3L/lector-omr.git
-cd lector-omr
-```
-
----
-
-## 2. Crear el entorno virtual
-
-=== "Windows"
-
-    ```powershell
-    python -m venv venv
-    venv\Scripts\activate
-    ```
-
-=== "Linux / macOS"
-
-    ```bash
-    python3 -m venv venv
-    source venv/bin/activate
-    ```
-
----
-
-## 3. Instalar dependencias
-
-```bash
-pip install opencv-python numpy flask pymupdf
-```
-
-| Paquete | Uso |
-|---|---|
-| `opencv-python` | Procesamiento de imágenes y detección de marcas |
-| `numpy` | Operaciones matriciales sobre píxeles |
-| `flask` | Servidor web y API REST |
-| `pymupdf` | Conversión de PDFs a imágenes |
-| `gunicorn` | Servidor WSGI para producción (solo Linux) |
-
-!!! note "Producción en Linux"
-    Instala también `gunicorn` para un servidor más robusto:
-    ```bash
-    pip install gunicorn
-    ```
-
----
-
-## 4. Colocar la plantilla OMR
-
-El sistema necesita una imagen de la **hoja en blanco** como referencia para alinear los exámenes.
-
-```
-lector-omr/
-└── img/
-    └── base.png    ← Aquí va la plantilla (hoja vacía escaneada)
-```
-
-!!! warning "Archivo obligatorio"
-    Sin `img/base.png` la API no arrancará. Este archivo no se incluye en el repositorio porque es específico de cada institución.
-
----
-
-## 5. Iniciar la API
-
-=== "Desarrollo"
-
-    ```bash
-    python app/api.py
-    ```
-
-    La API arranca en `http://localhost:5000`.
-
-=== "Producción (Linux)"
-
-    ```bash
-    gunicorn -w 4 -b 0.0.0.0:5000 "app.api:app"
-    ```
-
----
-
-## Verificar la instalación
-
-```bash
-curl http://localhost:5000/ping
-```
-
-```json
-{ "ok": true, "mensaje": "OMR API activa" }
-```
-
----
-
-## Estructura de carpetas tras la instalación
-
-```
-lector-omr/
-├── app/
-│   ├── api.py
-│   ├── main.py
-│   └── ...
-├── img/
-│   └── base.png        ← plantilla OMR (obligatoria)
-├── logs/
-│   └── omr_api.log     ← generado automáticamente al iniciar la API
-└── ...
-```
-
----
-
-## Logs del servidor
-
-La API genera un archivo de log en `logs/omr_api.log` automáticamente al iniciarse.  
-Este archivo registra todos los eventos importantes:
-
-| Evento | Nivel |
-|---|---|
-| Peticiones con error HTTP 4xx | `WARNING` |
-| Errores internos HTTP 5xx | `ERROR` |
-| Excepciones no manejadas | `ERROR` |
-| Caída total del proceso | `CRITICAL` |
-| Apagado por señal del sistema (Ctrl+C, systemd stop) | `WARNING` |
-
-El log rota automáticamente al llegar a **10 MB** y conserva hasta **5 archivos** anteriores (`omr_api.log.1`, `omr_api.log.2`, ...).
-
-!!! tip "Diagnóstico de caídas"
-    Si el servidor se detiene de forma inesperada, revisa `logs/omr_api.log` — el motivo de la caída quedará registrado con fecha y hora exacta.
-
----
-
-## Actualizar el servidor tras cambios en la API
-
-Cada vez que se modifica el código y se sube al servidor, sigue estos pasos:
-
-### 1. Descargar los cambios
-
-```bash
-cd lector-omr
-git pull origin main
-```
-
-### 2. Instalar nuevas dependencias (si las hay)
-
-```bash
-venv\Scripts\activate        # Windows
-# source venv/bin/activate   # Linux / macOS
+git clone https://github.com/B1H3L/LECTOR_OMR.git
+cd LECTOR_OMR
+python -m venv venv
+source venv/bin/activate      # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-### 3. Reiniciar el servidor
+La API no arranca si falta `img/base.png` o si no se puede detectar su grilla. Para usar otra hoja, consulte [Adaptar la plantilla](arquitectura.md#adaptar-la-plantilla).
 
-=== "Desarrollo (Windows)"
+## Ejecución en desarrollo
 
-    Detén el proceso con `Ctrl+C` en la terminal donde está corriendo y vuelve a iniciarlo:
+```bash
+python app/api.py
+```
 
-    ```powershell
-    python app/api.py
-    ```
+| Opción | Valor por defecto | Descripción |
+|---|---|---|
+| `--host` | `0.0.0.0` | Interfaz de escucha |
+| `--port` | `5000` | Puerto |
+| `--debug` | desactivado | Modo de depuración de Flask. Solo para uso local |
 
-=== "Producción (Linux con systemd)"
-
-    ```bash
-    sudo systemctl restart lector-omr
-    ```
-
-    Verifica que quedó corriendo:
-
-    ```bash
-    sudo systemctl status lector-omr
-    ```
-
-=== "Producción (Linux sin systemd)"
-
-    Encuentra el proceso y mátalo, luego reinicia:
-
-    ```bash
-    pkill -f "api.py"
-    nohup gunicorn -w 4 -b 0.0.0.0:5000 "app.api:app" &> logs/gunicorn.log &
-    ```
-
-### 4. Confirmar que el servidor está activo
+Compruebe que el servidor responde:
 
 ```bash
 curl http://localhost:5000/ping
@@ -202,15 +44,36 @@ curl http://localhost:5000/ping
 { "ok": true, "mensaje": "OMR API activa" }
 ```
 
-### 5. Revisar el log tras el reinicio
+## Producción (Linux)
+
+`gunicorn` se instala con `requirements.txt` en Linux y macOS. Ejecute desde la raíz del repositorio:
 
 ```bash
-# Windows (PowerShell)
-Get-Content logs\omr_api.log -Tail 20
-
-# Linux / macOS
-tail -20 logs/omr_api.log
+gunicorn -w 1 --threads 4 -b 127.0.0.1:5000 app.api:app
 ```
 
-!!! warning "Sin reinicio los cambios no aplican"
-    Flask carga el código al iniciar. Si modificas `api.py` o cualquier otro módulo sin reiniciar el servidor, los cambios **no tendrán efecto** hasta el próximo reinicio.
+> [!IMPORTANT]
+> Use un solo proceso (`-w 1`). Los trabajos asíncronos y las conversiones se guardan en memoria, por lo que con varios procesos las consultas a `/resultado/{job_id}` pueden responder 404.
+
+Coloque un proxy inverso (por ejemplo, nginx) delante del servicio para añadir autenticación, HTTPS y límite de tamaño de petición.
+
+## Actualización
+
+```bash
+git pull
+pip install -r requirements.txt
+```
+
+Reinicie el servicio para aplicar los cambios.
+
+## Logs
+
+La API escribe en la consola y en `logs/omr_api.log`. El archivo rota al alcanzar 10 MB y conserva 5 copias.
+
+| Evento | Nivel |
+|---|---|
+| Respuesta HTTP 4xx | `WARNING` |
+| Respuesta HTTP 5xx | `ERROR` |
+| Excepción no controlada en una petición | `ERROR` |
+| Caída del proceso | `CRITICAL` |
+| Apagado por señal | `WARNING` |
