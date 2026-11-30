@@ -20,6 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import main as omr
 import pdf_utils
+from plantillas.web import vista
 
 
 # Logging: consola + archivo rotativo (10 MB × 5 archivos)
@@ -60,6 +61,7 @@ for _sig in (signal.SIGINT, signal.SIGTERM):
         pass
 
 app = Flask(__name__)
+app.register_blueprint(vista, url_prefix="/ui")
 
 
 @app.after_request

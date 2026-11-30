@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lector de hojas · Lector OMR</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+  <header>
+    <h1>Lector de hojas</h1>
+    <ol id="pasos" aria-label="Pasos">
+      <li>Hoja base</li>
+      <li>Marcar zonas</li>
+      <li>Subir escaneos</li>
+      <li>Resultados</li>
+    </ol>
+    <button id="btn-ayuda" title="Ayuda (?)">Ayuda</button>
+  </header>
+
+  <div id="barra" role="toolbar" aria-label="Herramientas">
+    <button id="btn-otra" class="solo-zonas" title="Volver a la pantalla de carga">Cambiar hoja base</button>
+    <button id="btn-zonas" class="solo-escanear" title="Volver a las zonas">← Volver a las zonas</button>
+    <span class="separador"></span>
+    <button id="btn-deshacer" class="solo-zonas" title="Deshacer (Ctrl+Z)">↶ Deshacer</button>
+    <button id="btn-rehacer" class="solo-zonas" title="Rehacer (Ctrl+Y)">↷ Rehacer</button>
+    <button id="btn-eliminar" class="solo-zonas" title="Eliminar la zona seleccionada (Supr)">Eliminar zona</button>
+    <button id="btn-borrar" class="solo-zonas" title="Eliminar todas las zonas (se puede deshacer)">Borrar todas</button>
+    <label class="solo-zonas" title="Mostrar u ocultar círculos (C)"><input type="checkbox" id="ver-circulos" checked> Círculos</label>
+    <label class="solo-zonas" title="Mostrar u ocultar la cuadrícula (G)"><input type="checkbox" id="ver-grilla" checked> Cuadrícula</label>
+    <button id="btn-agregar" class="solo-escanear" title="Leer más hojas">Agregar hojas</button>
+    <button id="btn-csv" class="solo-escanear" title="Descargar los resultados para Excel">Descargar CSV</button>
+    <button id="btn-limpiar" class="solo-escanear" title="Quitar todos los resultados">Limpiar</button>
+    <span class="espacio"></span>
+    <button id="btn-menos" class="solo-zonas" title="Alejar (-)" aria-label="Alejar">−</button>
+    <output id="zoom" class="solo-zonas">100 %</output>
+    <button id="btn-mas" class="solo-zonas" title="Acercar (+)" aria-label="Acercar">+</button>
+    <button id="btn-ajustar" class="solo-zonas" title="Ver la hoja completa (0)">Ajustar</button>
+  </div>
+
+  <div id="aviso" role="alert" hidden>
+    <span id="aviso-texto"></span>
+    <button id="aviso-cerrar" aria-label="Cerrar aviso">✕</button>
+  </div>
+
+  <main>
+    <section id="visor" aria-label="Hoja">
+      <div id="inicio" class="portada">
+        <div class="soltar">
+          <h2>Arrastra aquí la hoja base</h2>
+          <p>La hoja <strong>en blanco</strong>, derecha y completa. Servirá de referencia para leer las demás.</p>
+          <button id="btn-elegir" class="principal">Elegir archivo</button>
+          <p class="nota">PNG, JPG, BMP, TIFF, WEBP o PDF (primera página). Máximo 20 MB.</p>
+        </div>
+        <div id="guardadas" hidden>
+          <p>Tus plantillas guardadas:</p>
+          <div id="lista-plantillas" class="botones"></div>
+        </div>
+        <div id="ejemplos" hidden>
+          <p>O prueba con un ejemplo:</p>
+          <div id="lista-ejemplos" class="botones"></div>
+        </div>
+        <button id="btn-volver" hidden>Volver a la hoja actual</button>
+      </div>
+
+      <div id="pedir-escaneos" class="portada" hidden>
+        <div class="soltar">
+          <h2>Arrastra aquí las hojas llenas</h2>
+          <p>Escaneadas o fotografiadas. Puedes subir varias a la vez.</p>
+          <button id="btn-escaneos" class="principal">Elegir archivos</button>
+          <p class="nota">Imágenes de hasta 20 MB, o PDF de hasta 150 MB y 60 páginas.<br>
+            La hoja debe verse completa, enfocada y con buena luz.</p>
+        </div>
+      </div>
+
+      <div id="lienzo" hidden>
+        <img id="imagen" alt="Hoja" draggable="false">
+        <svg id="capa" xmlns="http://www.w3.org/2000/svg">
+          <g id="resultados"></g>
+          <g id="zonas"></g>
+        </svg>
+      </div>
+      <div id="aviso-zona" role="status" hidden><span class="giro"></span><span></span></div>
+    </section>
+
+    <section id="vista-lecturas" aria-label="Resultados" hidden>
+      <nav id="columna-hojas" aria-labelledby="titulo-lecturas">
+        <h2 id="titulo-lecturas">Hojas leídas</h2>
+        <div id="lista-lecturas"></div>
+      </nav>
+      <article id="detalle-lectura"></article>
+    </section>
+
+    <aside id="panel" aria-label="Zonas" hidden>
+      <div id="panel-zonas">
+        <h2 id="titulo-zonas">Zonas</h2>
+        <div id="lista-zonas"></div>
+        <div class="acciones">
+          <button id="btn-escanear" class="principal">Continuar: subir escaneos →</button>
+          <button id="btn-guardar">Guardar plantilla</button>
+          <p id="falta" class="detalle"></p>
+        </div>
+        <dl class="leyenda">
+          <div><dt class="m-zona"></dt><dd>Zona que dibujaste</dd></div>
+          <div><dt class="m-circulo"></dt><dd>Burbuja detectada</dd></div>
+          <div><dt class="m-ignorado"></dt><dd>Círculo ignorado (texto o número)</dd></div>
+          <div><dt class="m-punto"></dt><dd>Posición que se leerá</dd></div>
+        </dl>
+      </div>
+
+    </aside>
+  </main>
+
+  <footer>
+    <span id="estado" role="status" aria-live="polite">Carga la hoja base para empezar.</span>
+    <span id="posicion"></span>
+  </footer>
+
+  <input type="file" id="archivo" accept=".png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp,.pdf" hidden>
+  <input type="file" id="escaneos" accept=".png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp,.pdf" multiple hidden>
+
+  <dialog id="dlg-ayuda">
+    <h2>Cómo leer tus hojas</h2>
+    <ol>
+      <li>Carga la hoja base: la hoja en blanco.</li>
+      <li>Arrastra el ratón sobre cada grupo de burbujas. Incluye los círculos completos.</li>
+      <li>En cada zona, revisa si son respuestas o un código, la primera pregunta y las opciones.</li>
+      <li>Compara los bloques, filas y columnas con tu hoja. Si quieres, guarda la plantilla.</li>
+      <li>Sube las hojas llenas.</li>
+      <li>Revisa las marcadas como «Revisar». Pulsa el ojo para ver la hoja, o una respuesta para verla de cerca.</li>
+      <li>Descarga el CSV.</li>
+    </ol>
+    <h3>Atajos de teclado</h3>
+    <table>
+      <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>Deshacer / rehacer</td></tr>
+      <tr><td><kbd>Supr</kbd></td><td>Eliminar la zona seleccionada</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>Cancelar el dibujo o quitar la selección</td></tr>
+      <tr><td><kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd></td><td>Mover la zona 1 px (con <kbd>Mayús</kbd>, 10 px)</td></tr>
+      <tr><td><kbd>↑</kbd><kbd>↓</kbd></td><td>En resultados: hoja anterior / siguiente</td></tr>
+      <tr><td><kbd>←</kbd><kbd>→</kbd></td><td>Con la imagen abierta: hoja anterior / siguiente</td></tr>
+      <tr><td><kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd></td><td>Acercar / alejar / ajustar</td></tr>
+      <tr><td><kbd>Ctrl</kbd>+rueda</td><td>Zoom hacia el cursor</td></tr>
+      <tr><td><kbd>C</kbd> / <kbd>G</kbd></td><td>Mostrar círculos / cuadrícula</td></tr>
+      <tr><td><kbd>?</kbd></td><td>Abrir esta ayuda</td></tr>
+    </table>
+    <form method="dialog"><button class="principal">Entendido</button></form>
+  </dialog>
+
+  <dialog id="dlg-hoja" aria-labelledby="titulo-hoja">
+    <header>
+      <button id="hoja-anterior" title="Hoja anterior (←)" aria-label="Hoja anterior">‹</button>
+      <button id="hoja-siguiente" title="Hoja siguiente (→)" aria-label="Hoja siguiente">›</button>
+      <div class="rotulo-hoja">
+        <h2 id="titulo-hoja"></h2>
+        <p id="subtitulo-hoja" class="detalle" aria-live="polite"></p>
+      </div>
+      <button id="hoja-menos" title="Alejar (-)" aria-label="Alejar">−</button>
+      <output id="hoja-zoom"></output>
+      <button id="hoja-mas" title="Acercar (+)" aria-label="Acercar">+</button>
+      <button id="hoja-ajustar" title="Ver la hoja completa (0)">Ajustar</button>
+      <button id="hoja-cerrar" class="principal" title="Cerrar (Esc)" autofocus>Cerrar</button>
+    </header>
+    <div id="hoja-marco">
+      <svg id="hoja-svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Imagen de la hoja leída"></svg>
+    </div>
+    <dl class="leyenda">
+      <div><dt class="m-circulo"></dt><dd>Respuesta leída</dd></div>
+      <div><dt class="m-ignorado"></dt><dd>Marca múltiple</dd></div>
+      <div><dt class="m-duda"></dt><dd>Marca dudosa</dd></div>
+      <div><dt class="m-pregunta"></dt><dd>Pregunta elegida</dd></div>
+    </dl>
+  </dialog>
+
+  <dialog id="dlg-progreso" closedby="none" aria-labelledby="titulo-progreso">
+    <div class="escaner" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><b></b></div>
+    <h2 id="titulo-progreso"></h2>
+    <p id="progreso-archivo"></p>
+    <ol id="progreso-pasos" aria-live="polite"></ol>
+    <div id="progreso-total">
+      <progress id="barra-progreso" aria-label="Avance total"></progress>
+      <p id="progreso-resumen" class="detalle"></p>
+    </div>
+    <button id="btn-detener">Detener lectura</button>
+  </dialog>
+
+  <dialog id="dlg-confirmar">
+    <h2 id="titulo-confirmar"></h2>
+    <p id="texto-confirmar"></p>
+    <form method="dialog">
+      <button id="boton-no" value="no" autofocus></button>
+      <button id="boton-si" value="si" class="principal"></button>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-guardar">
+    <h2>Guardar plantilla</h2>
+    <form method="dialog">
+      <label>Nombre<br><input id="nombre-plantilla" maxlength="60" required placeholder="Ejemplo: Admisión 120 preguntas"></label>
+      <!-- Guardar va primero para que Enter guarde; el CSS lo muestra a la derecha -->
+      <div class="botones-dialogo">
+        <button value="si" class="principal">Guardar</button>
+        <button value="no" formnovalidate>Cancelar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>
