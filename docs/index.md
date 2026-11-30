@@ -1,4 +1,29 @@
+---
+hide:
+  - navigation
+  - toc
+---
+
+<div class="hero" markdown>
+
 # Lector OMR
+
+API REST que lee hojas de respuestas a partir de una foto o un PDF escaneado y devuelve las respuestas y el código del alumno en JSON.
+
+[Comenzar](instalacion.md){ .md-button .md-button--primary }
+[Referencia API](api.md){ .md-button }
+[GitHub](https://github.com/B1H3L/LECTOR_OMR){ .md-button }
+
+</div>
+
+<div class="stats">
+  <div><strong>120</strong><span>preguntas por hoja</span></div>
+  <div><strong>8</strong><span>dígitos de código</span></div>
+  <div><strong>10</strong><span>endpoints REST</span></div>
+  <div><strong>150 MB</strong><span>máximo por PDF</span></div>
+</div>
+
+## Características
 
 <div class="grid cards" markdown>
 
@@ -6,77 +31,93 @@
 
     ---
 
-    Utiliza **OpenCV** y la transformada de Hough para detectar burbujas en hojas de examen tipo múltiple opción. Normaliza la imagen, la alinea con una plantilla de referencia mediante una transformación afín y evalúa el porcentaje de píxeles marcados en cada burbuja. Lee **120 preguntas** con opciones del **1 al 5** (A–E) y un código de 8 dígitos.
+    **OpenCV** detecta la grilla, la alinea con la plantilla mediante una transformación afín y puntúa cada burbuja.
+
+    [:octicons-arrow-right-24: Arquitectura](arquitectura.md)
 
 -   :material-api:{ .lg .middle } **API REST**
 
     ---
 
-    Construida con **Flask**, expone endpoints `POST /procesar` y `POST /procesar_async` para integrarse fácilmente con cualquier sistema externo (LMS, plataformas educativas, apps móviles). Acepta imágenes sueltas o múltiples archivos en una sola petición, valida extensiones y límites de tamaño (máx. 20 MB por imagen, 150 MB por PDF) y devuelve JSON estructurado con las respuestas detectadas.
+    Construida con **Flask**. Recibe uno o varios archivos por petición y responde con JSON estructurado.
 
--   :material-file-pdf-box:{ .lg .middle } **Soporte PDF nativo**
+    [:octicons-arrow-right-24: Referencia API](api.md)
+
+-   :material-file-pdf-box:{ .lg .middle } **PDF nativo**
 
     ---
 
-    Usa **PyMuPDF (fitz)** para renderizar cada página del PDF como imagen de alta resolución antes de procesarla. Admite lotes de exámenes escaneados en un solo archivo PDF y devuelve un resultado independiente por cada página.
+    **PyMuPDF** convierte cada página en una imagen y entrega un resultado independiente por página.
+
+    [:octicons-arrow-right-24: Procesar un PDF](uso.md#procesar-un-pdf)
 
 -   :material-lightning-bolt:{ .lg .middle } **Procesamiento asíncrono**
 
     ---
 
-    El endpoint `POST /procesar_async` encola el trabajo en segundo plano y devuelve de inmediato un `job_id`. El cliente puede consultar el estado con `GET /resultado/{job_id}` (`procesando` → `listo`) sin bloquear la interfaz. Para abortar un job, usa `DELETE /resultado/{job_id}`. Los jobs completados se conservan **1 hora** y luego se eliminan automáticamente.
+    Trabajos en segundo plano con progreso por página y cancelación en cualquier momento.
+
+    [:octicons-arrow-right-24: Trabajos asíncronos](uso.md#procesamiento-asincrono-jobs)
+
+-   :material-tune:{ .lg .middle } **Calibración**
+
+    ---
+
+    Ajuste global o por bloques, con vista previa y diagnóstico de cada burbuja.
+
+    [:octicons-arrow-right-24: Calibración](api.md#calibracion)
+
+-   :material-console:{ .lg .middle } **Línea de comandos**
+
+    ---
+
+    Procesa imágenes y carpetas de PDF sin levantar el servidor.
+
+    [:octicons-arrow-right-24: Lector por terminal](uso.md#lector-de-pdfs-por-linea-de-comandos)
 
 </div>
 
----
+## Cómo funciona
 
-## ¿Qué es Lector OMR?
-
-**Lector OMR** es una API REST construida con Flask y OpenCV que permite leer automáticamente hojas de respuestas de exámenes (tipo burbuja). A partir de una foto o escaneo, detecta:
-
-- Las respuestas marcadas por el alumno (opciones 1–5)
-- El **código de identificación** del alumno (cuadrícula de código)
-- Un resumen de preguntas marcadas y en blanco
-
-!!! tip "Ideal para instituciones educativas"
-    Automatiza la corrección de exámenes masivos sin equipos especializados. Solo necesitas una cámara o escáner y este servicio.
-
----
+```mermaid
+flowchart LR
+    A[Imagen o PDF] --> B[API REST]
+    B --> C[Alineación con la plantilla]
+    C --> D[Lectura de burbujas]
+    D --> E[JSON]
+```
 
 ## Inicio rápido
 
+=== "Linux / macOS"
+
+    ```bash
+    git clone https://github.com/B1H3L/LECTOR_OMR.git
+    cd LECTOR_OMR
+    python3 -m venv venv
+    source venv/bin/activate
+    pip install -r requirements.txt
+    python app/api.py
+    ```
+
+=== "Windows"
+
+    ```powershell
+    git clone https://github.com/B1H3L/LECTOR_OMR.git
+    cd LECTOR_OMR
+    python -m venv venv
+    venv\Scripts\activate
+    pip install -r requirements.txt
+    python app/api.py
+    ```
+
+Envía el primer examen:
+
 ```bash
-# 1. Clonar el repositorio
-git clone https://github.com/B1H3L/LECTOR_OMR.git
-cd LECTOR_OMR
-
-# 2. Crear y activar entorno virtual
-python -m venv venv
-venv\Scripts\activate        # Windows
-source venv/bin/activate     # Linux / Mac
-
-# 3. Instalar dependencias
-pip install -r requirements.txt
-
-# 4. Iniciar la API
-python app/api.py
+curl -X POST http://localhost:5000/procesar -F "imagenes[]=@examen.jpg"
 ```
 
-La API quedará disponible en `http://localhost:5000`. Consulta la sección [Instalación](instalacion.md) para la guía completa.
-
-!!! warning "Seguridad"
-    La API no incluye autenticación ni límite de peticiones. Publíquela detrás de un
-    proxy inverso que aplique autenticación y HTTPS.
-
----
-
-## Flujo básico
-
-```
-Imagen / PDF  ──►  POST /procesar  ──►  JSON con respuestas
-```
-
-```json title="Ejemplo de respuesta"
+```json title="Respuesta"
 {
   "ok": true,
   "total_imagenes": 1,
@@ -90,12 +131,11 @@ Imagen / PDF  ──►  POST /procesar  ──►  JSON con respuestas
       "total_preguntas": 120,
       "marcadas": 118,
       "en_blanco": 2,
-      "respuestas": {
-        "1": "3",
-        "2": "1",
-        "3": null
-      }
+      "respuestas": { "1": "3", "2": "1", "3": null }
     }
   ]
 }
 ```
+
+!!! warning "Seguridad"
+    La API no incluye autenticación ni límite de peticiones. Publícala detrás de un proxy inverso que aplique autenticación y HTTPS.

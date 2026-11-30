@@ -1,43 +1,75 @@
 site_name: Lector OMR
 site_description: API REST para lectura automática de hojas de respuestas OMR
 site_author: B1H3L
-site_url: https://b1h3l.github.io/LECTOR_OMR/
+site_url: https://lector-omr.netlify.app/
 repo_url: https://github.com/B1H3L/LECTOR_OMR
 repo_name: B1H3L/LECTOR_OMR
 edit_uri: ""
+copyright: Copyright &copy; 2026 Billy Penaran &middot; Licencia AGPL-3.0
 
 theme:
   name: material
   language: es
+  font:
+    text: Inter
+    code: JetBrains Mono
+  logo: assets/logo.svg
+  favicon: assets/logo.svg
   palette:
-    - scheme: default
-      primary: indigo
-      accent: indigo
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
       toggle:
-        icon: material/brightness-7
+        icon: material/weather-night
         name: Cambiar a modo oscuro
-    - scheme: slate
-      primary: indigo
-      accent: indigo
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
       toggle:
-        icon: material/brightness-4
+        icon: material/weather-sunny
         name: Cambiar a modo claro
   features:
+    - navigation.instant
+    - navigation.tracking
     - navigation.tabs
+    - navigation.tabs.sticky
     - navigation.sections
     - navigation.top
     - navigation.footer
+    - toc.follow
     - search.highlight
     - search.suggest
+    - search.share
     - content.code.copy
     - content.code.annotate
+    - content.tabs.link
   icon:
     repo: fontawesome/brands/github
+
+extra_css:
+  - stylesheets/extra.css
+
+extra:
+  generator: false
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/B1H3L/LECTOR_OMR
+      name: Código fuente
+
+plugins:
+  - search:
+      lang: es
 
 markdown_extensions:
   - admonition
   - pymdownx.details
-  - pymdownx.superfences
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
   - pymdownx.highlight:
       anchor_linenums: true
   - pymdownx.inlinehilite
@@ -49,10 +81,14 @@ markdown_extensions:
   - tables
   - attr_list
   - md_in_html
+  - toc:
+      permalink: true
 
 nav:
   - Inicio: index.md
-  - Instalación: instalacion.md
-  - Uso: uso.md
-  - Referencia API: api.md
-  - Arquitectura: arquitectura.md
+  - Guías:
+      - Instalación: instalacion.md
+      - Uso: uso.md
+  - Referencia:
+      - API REST: api.md
+      - Arquitectura: arquitectura.md

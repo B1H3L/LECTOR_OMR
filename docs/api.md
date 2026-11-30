@@ -2,9 +2,22 @@
 
 Base URL: `http://localhost:5000`
 
+| Método | Ruta | Descripción |
+|---|---|---|
+| <span class="http http--get">GET</span> | [`/ping`](#get-ping) | Estado del servidor |
+| <span class="http http--get">GET</span> | [`/plantilla`](#get-plantilla) | Imagen de la plantilla |
+| <span class="http http--post">POST</span> | [`/procesar`](#post-procesar) | Lectura síncrona |
+| <span class="http http--post">POST</span> | [`/procesar_async`](#post-procesar_async) | Lectura asíncrona |
+| <span class="http http--get">GET</span> | [`/resultado/{job_id}`](#get-resultadojob_id) | Estado y resultado de un trabajo |
+| <span class="http http--delete">DELETE</span> | [`/resultado/{job_id}`](#delete-resultadojob_id) | Cancelar un trabajo |
+| <span class="http http--post">POST</span> | [`/calibrar/preview`](#post-calibrarpreview) | Vista previa con la grilla detectada |
+| <span class="http http--post">POST</span> | [`/calibrar/debug`](#post-calibrardebug) | Imagen anotada con los puntos de lectura |
+| <span class="http http--post">POST</span> | [`/diagnostico`](#post-diagnostico) | Puntuación de cada burbuja |
+| <span class="http http--post">POST</span> | [`/pdf/imagenes/async`](#post-pdfimagenesasync) | Convertir un PDF a imágenes |
+
 ---
 
-## GET `/ping`
+## <span class="http http--get">GET</span> `/ping` { #get-ping }
 
 Verifica que el servidor esté activo.
 
@@ -16,7 +29,7 @@ Verifica que el servidor esté activo.
 
 ---
 
-## GET `/plantilla`
+## <span class="http http--get">GET</span> `/plantilla` { #get-plantilla }
 
 Devuelve la imagen `base.png` (redimensionada a 1584 px) codificada en base64. Usar en el front-end para mostrar la plantilla de referencia durante la calibración.
 
@@ -40,7 +53,7 @@ Devuelve la imagen `base.png` (redimensionada a 1584 px) codificada en base64. U
 
 ---
 
-## POST `/calibrar/preview`
+## <span class="http http--post">POST</span> `/calibrar/preview` { #post-calibrarpreview }
 
 Convierte la primera página de un PDF (o una imagen) a PNG en base64 para previsualización en el editor de calibración. Además, intenta auto-detectar la grilla de burbujas y devuelve las coordenadas de los puntos de respuestas y del grid de código.
 
@@ -90,7 +103,7 @@ Convierte la primera página de un PDF (o una imagen) a PNG en base64 para previ
 
 ---
 
-## POST `/calibrar/debug`
+## <span class="http http--post">POST</span> `/calibrar/debug` { #post-calibrardebug }
 
 Devuelve la imagen anotada con los círculos exactos donde el sistema leerá cada burbuja (verde = respuestas, azul = código). Útil para verificar visualmente que la calibración es correcta antes de procesar un lote.
 
@@ -116,7 +129,7 @@ Devuelve la imagen anotada con los círculos exactos donde el sistema leerá cad
 
 ---
 
-## POST `/diagnostico`
+## <span class="http http--post">POST</span> `/diagnostico` { #post-diagnostico }
 
 Procesa una imagen y devuelve los **scores crudos** de cada burbuja: la fracción de píxeles marcados, la opción ganadora, el margen respecto a la segunda opción y si se considera detectada. Útil para depurar por qué una respuesta no se detecta.
 
@@ -174,7 +187,7 @@ Procesa una imagen y devuelve los **scores crudos** de cada burbuja: la fracció
 
 ---
 
-## POST `/procesar`
+## <span class="http http--post">POST</span> `/procesar` { #post-procesar }
 
 Procesa uno o más archivos (imágenes o PDFs) de forma **síncrona** y devuelve los resultados inmediatamente.
 
@@ -244,7 +257,7 @@ Procesa uno o más archivos (imágenes o PDFs) de forma **síncrona** y devuelve
 
 ---
 
-## POST `/procesar_async`
+## <span class="http http--post">POST</span> `/procesar_async` { #post-procesar_async }
 
 Encola el procesamiento en segundo plano y devuelve un `job_id` para consultar el progreso después.
 
@@ -265,7 +278,7 @@ Idéntico a `POST /procesar` (acepta `imagenes[]`, `imagen`, `calibracion` y `co
 
 ---
 
-## GET `/resultado/{job_id}`
+## <span class="http http--get">GET</span> `/resultado/{job_id}` { #get-resultadojob_id }
 
 Consulta el estado y progreso de un trabajo asíncrono.
 
@@ -347,7 +360,7 @@ Consulta el estado y progreso de un trabajo asíncrono.
 
 ---
 
-## DELETE `/resultado/{job_id}`
+## <span class="http http--delete">DELETE</span> `/resultado/{job_id}` { #delete-resultadojob_id }
 
 Cancela un job asíncrono que está en curso.
 
@@ -387,7 +400,7 @@ Cancela un job asíncrono que está en curso.
 
 ---
 
-## POST `/pdf/imagenes/async`
+## <span class="http http--post">POST</span> `/pdf/imagenes/async` { #post-pdfimagenesasync }
 
 Convierte un PDF completo a imágenes JPEG en base64 de forma asíncrona, para previsualizar todas las páginas en el front-end. **No ejecuta OMR.** Las páginas se renderizan a ~900 px de ancho (suficiente para previsualización, no para OMR).
 

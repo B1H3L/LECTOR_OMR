@@ -65,14 +65,14 @@ Las alternativas `"1"` a `"5"` corresponden a las burbujas A a E de la hoja.
 
 ## Documentación
 
-Sitio web: <https://b1h3l.github.io/LECTOR_OMR/>
+Sitio web: <https://lector-omr.netlify.app/>
 
 | Página | Contenido |
 |---|---|
-| [Instalación](https://b1h3l.github.io/LECTOR_OMR/instalacion/) | Entorno, producción, logs y actualización |
-| [Uso](https://b1h3l.github.io/LECTOR_OMR/uso/) | API y línea de comandos |
-| [Referencia API](https://b1h3l.github.io/LECTOR_OMR/api/) | Endpoints, calibración y respuestas |
-| [Arquitectura](https://b1h3l.github.io/LECTOR_OMR/arquitectura/) | Módulos, flujo de lectura y ajuste del motor |
+| [Instalación](https://lector-omr.netlify.app/instalacion/) | Entorno, producción, logs y actualización |
+| [Uso](https://lector-omr.netlify.app/uso/) | API y línea de comandos |
+| [Referencia API](https://lector-omr.netlify.app/api/) | Endpoints, calibración y respuestas |
+| [Arquitectura](https://lector-omr.netlify.app/arquitectura/) | Módulos, flujo de lectura y ajuste del motor |
 
 ## Estructura del proyecto
 

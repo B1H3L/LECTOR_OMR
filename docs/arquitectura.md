@@ -276,48 +276,25 @@ python app/pdf_lector.py [archivo.pdf] [--debug]
 
 ## Flujo de procesamiento completo
 
-```
-Archivo recibido (imagen o PDF)
-      │
-      ▼
- ¿Es PDF?
-  ├── Sí ──► PyMuPDF renderiza cada página a imagen BGR
-  │           └── Páginas procesadas en paralelo (hasta MAX_WORKERS threads)
-  └── No ──► OpenCV decodifica la imagen directamente
-                        │
-                        ▼
-              _redim(): normalizar a ANCHO_OBJ px de ancho
-                        │
-                        ▼
-              _verificar_orientacion(): abortar si está girada 90° o 270°
-                        │
-                        ▼
-              _normalizar_scan(): CLAHE para mejorar contraste
-                        │
-                        ▼
-              ¿Hay calibracion con "bloques"?
-              ├── Sí ──► _process_bloques(): calibración por sección
-              └── No ──► _calibrar_grid(): detectar burbujas y construir la cuadrícula
-                              │         + _validar_grid(): corregir errores comunes
-                         ¿Grid válido?
-                        ├── No ──► {"ok": false, "error": "No se detectó formulario"}
-                        └── Sí ──► _estimar_afin(): transformación afín con RANSAC
-                                        │
-                                        ▼
-                              Alinear plantilla base.png con la imagen (warpAffine)
-                                        │
-                                        ▼
-                          Para cada fila (pregunta) y columna (opción):
-                          comparar píxeles imagen alumno vs. plantilla vacía
-                                        │
-                                        ▼
-                          Aplicar DIFF_THR y DIFF_DELTA para decidir la respuesta
-                                        │
-                                        ▼
-                          _detectar_codigo_grid(): leer código del alumno
-                                        │
-                                        ▼
-                          Devolver {"ok": true, "codigo": ..., "respuestas": {...}}
+```mermaid
+flowchart TD
+    A[Archivo recibido] --> B{¿Es PDF?}
+    B -- Sí --> C[PyMuPDF: una imagen por página]
+    B -- No --> D[OpenCV: decodificar imagen]
+    C --> E[Redimensionar a 1584 px]
+    D --> E
+    E --> F{¿Horizontal?}
+    F -- No --> X[Error de alineación]
+    F -- Sí --> G[Normalizar contraste con CLAHE]
+    G --> H{¿Calibración por bloques?}
+    H -- Sí --> I[_process_bloques]
+    H -- No --> J[Calibrar y validar la grilla]
+    J --> K[Transformación afín con RANSAC]
+    I --> L[Comparar con la plantilla]
+    K --> L
+    L --> M[Aplicar DIFF_THR y DIFF_DELTA]
+    M --> N[Leer el código del alumno]
+    N --> O[Respuesta JSON]
 ```
 
 ---
